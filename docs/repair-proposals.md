@@ -24,6 +24,22 @@ docker compose cp app:/tmp/records.txt /tmp/records.txt
 2. Verify that the file contains exactly two records. Inspect the saved note and run history. The two quantities should come from reads covering character positions beyond 16,000. Trace the 17 and 25 inputs to separate original line URLs and check that the calculation gives 42 crates.
 3. Recreate the service with `docker compose up -d --force-recreate app`. Reopen the note and follow both links. Verify they select lines 1 and 2 of the original file. Compare the downloaded original with the uploaded bytes.
 
+## Verify the final response at the working-turn limit
+
+After 16 working turns, the agent gets one final response with tools disabled. The response uses the recorded tool results to describe the finished work and identify unfinished deliverables. Staged files and proposals publish through the usual active-turn and revision checks.
+
+On the same isolated Compose project, run the controlled regressions:
+
+```bash
+docker compose run --rm --no-deps app python -m unittest -v \
+  tests.test_line_range_workflow.LineRangeWorkflowTests.test_limit_finalizes_delivery_with_both_original_citations \
+  tests.test_line_range_workflow.LineRangeWorkflowTests.test_limit_reports_unstaged_requested_file_and_publishes_the_note
+```
+
+The scripted provider replays the 43-crate assignment with the note staged on turn 15 and the optional repair proposal on turn 16. The 17th response confirms the saved note, whose two original line links reopen after an app restart. The second case also asks for `receiving.csv`. The final response says that file remains unfinished and the completed note still publishes.
+
+For a live check in Chromium, change only `Approved: 25 crates.` to `Approved: 26 crates.` in the generated upload and submit the same ordinary delivery-note prompt in a fresh assignment. Expect 43 crates and links to both source lines. Check the run history for the final tool-disabled response if the model uses all 16 working turns. The scripted regressions exercise that boundary on every run.
+
 ## Reproduce the original limitation at PR #21
 
 Use commit `252f95a` for this historical exercise. Its third-line summary provided the workaround.

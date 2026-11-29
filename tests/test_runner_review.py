@@ -119,6 +119,32 @@ class RunnerReviewTests(unittest.TestCase):
         self.assertEqual([item.kwargs["max_tool_calls"] for item in model.respond.call_args_list], [48, 0])
         stage.assert_called_once_with("brief.md", content)
 
+    def test_turn_limit_final_response_cannot_dispatch_tools(self):
+        commentary = {**answer("Still working."), "phase": "commentary"}
+        model = Mock()
+        model.respond.side_effect = [completed(commentary)] * 16 + [
+            completed(call("late", "write_artifact", name="late.md", content="Late output.")),
+        ]
+        stage = Mock()
+        with self.assertRaisesRegex(AssignmentError, "attempted to use tools in its final response"):
+            run_assignment(model, "Save a note.", {}, stage, Mock(), Mock())
+        stage.assert_not_called()
+        self.assertEqual(model.respond.call_count, 17)
+        self.assertEqual(model.respond.call_args.kwargs["max_tool_calls"], 0)
+
+    def test_turn_limit_final_response_cannot_complete_unverified_watch(self):
+        commentary = {**answer("Still checking."), "phase": "commentary"}
+        model = Mock()
+        model.respond.side_effect = [completed(commentary)] * 16 + [
+            completed(answer("No changes.")),
+        ]
+        assessment = Mock()
+        with self.assertRaisesRegex(AssignmentError, "without a verified watch assessment"):
+            run_assignment(model, "Check for changes.", {}, Mock(), Mock(), Mock(),
+                           watch_context={}, stage_watch_assessment=assessment)
+        assessment.assert_not_called()
+        self.assertEqual(model.respond.call_count, 17)
+
     def test_provider_envelope_respects_budget_and_preserves_tools(self):
         client = Mock()
         with patch("work_agent.runner.OpenAI", return_value=client):

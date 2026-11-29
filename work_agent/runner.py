@@ -390,6 +390,14 @@ TOOL_NAMES = NOTE_TOOL_NAMES | {"stage_repair_proposal", "stage_evidence_change"
 PROGRAM_TOOLS = {"read_line_range", "search_pdf_pages", "locate_pdf_page", "read_file", "read_saved_artifact",
                  "read_prior_artifact", "search_saved_work", "open_saved_work"}
 MAX_TOOL_CALLS = 48
+MAX_WORKING_TURNS = 16
+FINAL_RESPONSE_INSTRUCTIONS = (
+    "\nThe working-turn limit has been reached. Tools are disabled. Give the user a final "
+    "response grounded in the recorded tool results. Report what you finished and identify "
+    "files successfully staged for publication. Explicitly say which requested deliverables "
+    "remain unfinished and what is needed to continue. Claim completion only where the "
+    "recorded results support it."
+)
 RESPONSES_TOOLS = [
     *(
         {**tool, "allowed_callers": ["direct", "programmatic"]}
@@ -1001,7 +1009,8 @@ def run_assignment(
     verified_artifact: str | None = None
     prompted_watch_result = False
     failed_calls = {}
-    for _ in range(16):
+    for turn in range(MAX_WORKING_TURNS + 1):
+        finalizing = turn == MAX_WORKING_TURNS
         if time.monotonic() >= deadline:
             raise AssignmentError("The assignment reached its time limit.")
         # The worker records this only for an active turn. Once committed, this
@@ -1014,7 +1023,8 @@ def run_assignment(
         if repair_evidence:
             offered_tools = [*offered_tools, _repair_proposal_tool(repair_evidence)]
         response = model.respond(
-            history, offered_tools, instructions, max_tool_calls=remaining_calls
+            history, offered_tools, instructions + FINAL_RESPONSE_INSTRUCTIONS if finalizing else instructions,
+            max_tool_calls=0 if finalizing else remaining_calls,
         )
         record({"type": "response", "response": response})
         if time.monotonic() >= deadline:
@@ -1022,6 +1032,10 @@ def run_assignment(
         if response.get("status") != "completed":
             raise AssignmentError("The model did not complete its response.")
         output = response.get("output", [])
+        if finalizing and any(
+            item["type"] in {"function_call", "program", "program_output", "web_search_call"} for item in output
+        ):
+            raise AssignmentError("The model attempted to use tools in its final response.")
         history.extend(output)
         for item in output:
             if item["type"] == "program":
@@ -1055,7 +1069,7 @@ def run_assignment(
                 part["text"] for part in final_content if part["type"] == "output_text"
             ).strip()
             if answer and watch:
-                if prompted_watch_result:
+                if prompted_watch_result or finalizing:
                     raise AssignmentError("This check finished without a verified watch assessment.")
                 history.append({"type": "message", "role": "developer",
                                 "content": "Complete this watch with stage_watch_assessment. Report unavailable if fresh evidence is missing."})
@@ -1063,7 +1077,7 @@ def run_assignment(
                 continue
             if answer:
                 return answer
-            if any(
+            if not finalizing and any(
                 item["type"] in {"reasoning", "program", "program_output", "web_search_call"}
                 or (item["type"] == "message" and item.get("phase") == "commentary")
                 for item in output
@@ -1245,4 +1259,3 @@ def run_assignment(
         fully_read.update(completed_reads)
         cited_evidence.merge_lines(source_lines, new_source_lines)
         disclosed_urls.update(new_urls)
-    raise AssignmentError("The assignment reached its model turn limit.")
