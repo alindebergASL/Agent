@@ -2,6 +2,8 @@
 
 This example serves a small, mutable, synthetic bulletin through a read-only MCP tool. The agent makes real model calls against known source changes. Two watches use the same bulletin. One tracks a policy decision. The other discovers a funding opportunity using an eligibility rule saved on an earlier assignment.
 
+To test which saved decisions are affected by one narrow exception, try the [three-return decision watch](return-decision-impact.md).
+
 ## Start the isolated app
 
 Use a checkout of this PR with the existing development credential configured. From the repository root run the following commands in Bash. The app listens on localhost port 8020 and gets its own data volume. The source directory must remain accessible to the non-root user inside the source container.
