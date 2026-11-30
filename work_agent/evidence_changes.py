@@ -175,7 +175,8 @@ class AssignmentEvidenceChanges:
             return {**result, "evidence_changes": changes} if changes else result
         if tool == "read_line_range" and result.get("text"):
             lines = [{"number": result["number"], "text": result["text"]}]
-        elif tool in {"read_file", "read_prior_artifact", "read_saved_artifact", "read_cited_evidence"}:
+        elif (tool in {"read_file", "read_prior_artifact", "read_saved_artifact", "read_cited_evidence"}
+              or (tool == "observe_watch_subject" and result.get("source_task_id"))):
             lines = result.get("lines")
         else:
             return result

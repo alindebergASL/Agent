@@ -9,11 +9,19 @@ def line_source_urls(tool, result):
     if tool == "read_file":
         return ["../uploads/" + quote(result["file_id"], safe="")]
     if tool == "read_prior_artifact":
-        return [result["revision_url"]]
+        urls = [result["revision_url"]]
+        if owner := result.get("source_task_id"):
+            revision = result.get("revision")
+            kind = "uploads" if revision is None else "artifacts"
+            canonical = f"/tasks/{owner}/{kind}/{quote(result['file_id'], safe='')}"
+            urls.append(canonical if revision is None else f"{canonical}?revision={revision}")
+        return urls
     if tool == "read_cited_evidence":
         return [url for url in (result["source_url"], result.get("revision_url")) if url]
     if tool == "read_saved_artifact":
         return [f"../artifacts/{quote(result['file_id'], safe='')}?revision={result['revision']}"]
+    if tool == "observe_watch_subject" and result.get("source_task_id"):
+        return [result["source_url"]]
     return []
 
 
@@ -49,6 +57,9 @@ def merge_lines(receipts, delivered):
 def disclosed_sources(tool, result):
     """Accept only named fields of application-owned results, never URLs found in source text."""
     links = set()
+    if tool == "observe_watch_subject":
+        links.update(url + line_suffix(line) for url in line_source_urls(tool, result)
+                     for line in result.get("lines", []))
     if tool in {"read_project_note", "read_project_note_revision"}:
         for claim in result.get("claims", []):
             links.update(claim["sources"])
@@ -61,7 +72,7 @@ def disclosed_sources(tool, result):
         for entry in result.get("indirect_review_candidates", []):
             links.update((entry["revision_url"], entry["via"]["revision_url"]))
     if tool in {"read_project_note", "find_evidence_uses", "read_file", "read_saved_artifact",
-                "read_prior_artifact", "read_cited_evidence", "read_line_range"}:
+                "read_prior_artifact", "read_cited_evidence", "read_line_range", "observe_watch_subject"}:
         changes = result.get("evidence_changes", [])
         for row in changes.get("changes", []) if isinstance(changes, dict) else changes:
             links.update((row["new_source"], row["earlier_source"]))
@@ -73,7 +84,7 @@ def read_link(arguments, disclosed, store, current_task_id, pin_source, read_pag
         raise ValueError("Provide a cited source URL, a starting line and a line count.")
     url = arguments["source_url"]
     if not isinstance(url, str) or url not in disclosed:
-        raise ValueError("Choose an exact workspace URL from a note, source relationship or evidence-usage result already returned.")
+        raise ValueError("Choose an exact workspace URL already returned as evidence in this turn.")
     match = LOCAL_SOURCE.fullmatch(url)
     if not match:
         raise ValueError("This link does not identify an immutable workspace source.")
