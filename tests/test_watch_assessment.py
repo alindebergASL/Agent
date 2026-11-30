@@ -55,6 +55,18 @@ class WatchAssessmentTests(unittest.TestCase):
         finding["evidence"].append(DRAFT)
         self.assertEqual(w.validate(receipt("material", POLICY, DRAFT, findings=[finding]))["findings"], [finding])
 
+    def test_note_reads_make_only_returned_claims_citable_as_historical_evidence(self):
+        w = WatchAssessment({"request": "Monitor policy"}, TASK)
+        claim = NOTE + "#claim-1"
+        w.observe("read_project_note_revision", {"id": 4, "revision": 3, "claims": [{"text": "Prior rule"}]}, {})
+        with self.assertRaisesRegex(ValueError, "fresh"):
+            w.validate(receipt("baseline", claim))
+        w.observe_web(web(POLICY))
+        self.assertEqual(w.validate(receipt("baseline", POLICY, claim))["evidence"], [POLICY, claim])
+        for guessed in (NOTE + "#claim-2", "/notes/4?revision=2#claim-1"):
+            with self.subTest(guessed=guessed), self.assertRaisesRegex(ValueError, "observed"):
+                w.validate(receipt("baseline", POLICY, guessed))
+
     def test_mcp_application_error_and_unread_pages_prevent_clean_assessment(self):
         w = WatchAssessment({"request": "Watch the connected catalog"}, TASK)
         tool = "mcp_catalog__read"
