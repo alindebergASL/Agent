@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from . import watch_subjects
+from .artifact_preview import file_citation
 from .watch_assessment import public_url
 from .scheduling import PACIFIC, latest_occurrence, next_occurrence, parse_schedule_time
 
@@ -55,6 +56,15 @@ CREATE TABLE IF NOT EXISTS watch_findings (
     acknowledged INTEGER NOT NULL DEFAULT 0,
     UNIQUE(watch_id,event_key)
 );
+CREATE TABLE IF NOT EXISTS watch_reassessments (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id),
+    notice_id INTEGER NOT NULL REFERENCES watch_findings(id),
+    task_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    FOREIGN KEY(task_id,name,revision) REFERENCES artifact_revisions(task_id,name,revision),
+    UNIQUE(notice_id,task_id,name)
+);
 CREATE INDEX IF NOT EXISTS watch_finding_history ON watch_findings(watch_id,id);
 CREATE INDEX IF NOT EXISTS watch_unread ON watch_findings(id) WHERE acknowledged=0;
 """
@@ -73,6 +83,40 @@ def occurrence(weekday, local_time, now, *, upcoming):
     adjacent = (today + (1 if upcoming else -1)) % 7
     values = (compute(today, local_time, now), compute(adjacent, local_time, now))
     return min(values) if upcoming else max(values)
+
+
+NOTICE_SELECT = """
+    SELECT f.id,f.watch_id,w.request,f.task_id,c.due_at,f.event_key AS key,f.title,f.why,f.evidence,
+           s.source_task,s.source_name
+    FROM watch_findings f JOIN watches w ON w.id=f.watch_id JOIN watch_checks c ON c.task_id=f.task_id
+    LEFT JOIN watch_subjects s ON s.watch_id=f.watch_id
+"""
+
+
+def notice_targets(evidence, subject_task, subject_name):
+    targets = {}
+    for url in evidence:
+        target = file_citation(url)
+        if target:
+            task_id, name, revision, _line = target
+            if task_id and revision and (task_id, name) != (subject_task, subject_name):
+                link = f"/tasks/{task_id}/artifacts/{name}?revision={revision}"
+                targets[link] = {"task_id": task_id, "name": name, "revision": revision, "url": link}
+    return list(targets.values())
+
+
+def reassessment_context(db, turn_id):
+    row = db.execute("""SELECT f.id AS notice_id, f.watch_id, f.title, f.why, f.evidence,
+                              a.task_id, a.name, a.revision
+                       FROM watch_reassessments a JOIN watch_findings f ON f.id=a.notice_id
+                       WHERE a.turn_id=?""", (turn_id,)).fetchone()
+    if row:
+        evidence = json.loads(row["evidence"])
+        target = {key: row[key] for key in ("task_id", "name", "revision")}
+        target["url"] = f"/tasks/{row['task_id']}/artifacts/{row['name']}?revision={row['revision']}"
+        return {"notice_id": row["notice_id"], "watch_id": row["watch_id"], "title": row["title"],
+                "why": row["why"], "evidence": evidence, "target": target}
+    return None
 
 
 def check_record(row):
@@ -339,11 +383,45 @@ class WatchStore:
 
     def watch_attention(self):
         with self._connection() as conn:
-            rows = conn.execute("""
-                SELECT f.id,f.watch_id,w.request,f.task_id,c.due_at,f.event_key AS key,f.title,f.why,f.evidence
-                FROM watch_findings f JOIN watches w ON w.id=f.watch_id JOIN watch_checks c ON c.task_id=f.task_id
-                WHERE f.acknowledged=0 ORDER BY f.id DESC""")
-            return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]
+            rows = conn.execute(NOTICE_SELECT + " WHERE f.acknowledged=0 ORDER BY f.id DESC")
+            notices = []
+            for row in rows:
+                evidence = json.loads(row["evidence"])
+                targets = notice_targets(evidence, row["source_task"], row["source_name"])
+                notices.append({**dict(row), "evidence": evidence, "reassessment_targets": targets})
+            return notices
+
+    def reassess_watch_notice(self, watch_id, notice_id, target_url):
+        """Queue one user-requested reassessment per finding and saved artifact."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            notice = db.execute(NOTICE_SELECT + " WHERE f.watch_id=? AND f.id=?", (watch_id, notice_id)).fetchone()
+            if not notice:
+                raise KeyError(notice_id)
+            targets = notice_targets(json.loads(notice["evidence"]), notice["source_task"], notice["source_name"])
+            target = next((t for t in targets if t["url"] == target_url), None)
+            if not target:
+                raise ValueError("Choose a saved revision cited by this finding.")
+            task_id, name, revision = target["task_id"], target["name"], target["revision"]
+            existing = db.execute("""SELECT turn_id FROM watch_reassessments
+                                      WHERE notice_id=? AND task_id=? AND name=?""",
+                                  (notice_id, task_id, name)).fetchone()
+            if existing:
+                return task_id, existing["turn_id"]
+            source = db.execute("""SELECT t.status FROM tasks t JOIN artifact_revisions a ON a.task_id=t.id
+                                    WHERE a.task_id=? AND a.name=? AND a.revision=?""",
+                                (task_id, name, revision)).fetchone()
+            if not source:
+                raise ValueError("The cited saved revision is unavailable.")
+            if not self._can_follow_up(db, task_id, source["status"]):
+                raise ValueError("This assignment is not ready for a follow-up.")
+            request = (f"Reassess {name} using the attached watch finding. Read the current saved file and "
+                       "the supporting evidence. Update this file if the conclusion changes, preserve other "
+                       "edits, and explain your reasoning.")
+            turn_id = self._queue_turn(db, task_id, request, "follow-up")
+            db.execute("""INSERT INTO watch_reassessments(turn_id,notice_id,task_id,name,revision)
+                          VALUES(?,?,?,?,?)""", (turn_id, notice_id, task_id, name, revision))
+            return task_id, turn_id
 
     def acknowledge_watch_notice(self, watch_id, notice_id):
         with self._connection() as conn:

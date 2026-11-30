@@ -926,6 +926,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 "attached_files": source_turn.get("attached_files", []),
                 "prior_messages": messages,
                 "watch": watches.context(connection, task_id),
+                "watch_finding": watches.reassessment_context(connection, next(
+                    turn["id"] for turn in reversed(turns) if turn["kind"] in ("initial", "follow-up")
+                )),
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
                 "artifacts": {
                     row["name"]: {"revision": row["revision"], "author": row["author"]} for row in artifacts

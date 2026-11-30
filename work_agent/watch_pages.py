@@ -142,6 +142,25 @@ def install_watch_pages(app, store, templates, check_origin, check_size, wake, c
             raise HTTPException(404, "Watch not found.") from None
         return RedirectResponse(request.url_for("watch_detail", watch_id=watch_id), status_code=303)
 
+    @app.post("/watches/{watch_id}/notices/{notice_id}/reassess")
+    async def reassess_notice(request: Request, watch_id: RecordId, notice_id: RecordId):
+        check_origin(request)
+        check_size(request, 1024)
+        if not enabled:
+            return render_watch(request, watch_id, error="Configure a model to reassess saved work.", status=503)
+        async with request.form(max_files=0, max_fields=1, max_part_size=1024) as form:
+            target_url = form.get("target_url")
+            if not isinstance(target_url, str) or not target_url or len(form.multi_items()) != 1:
+                raise HTTPException(400, "Select one saved file cited by this finding.")
+        try:
+            task_id, _ = await asyncio.to_thread(store.reassess_watch_notice, watch_id, notice_id, target_url)
+        except KeyError:
+            raise HTTPException(404, "Watch finding not found.") from None
+        except ValueError as exc:
+            return render_watch(request, watch_id, error=str(exc), status=409)
+        wake.set()
+        return RedirectResponse(request.url_for("assignment", task_id=task_id), status_code=303)
+
     @app.post("/watches/{watch_id}/notices/{notice_id}/acknowledge")
     async def acknowledge_watch(request: Request, watch_id: RecordId, notice_id: RecordId):
         check_origin(request)
