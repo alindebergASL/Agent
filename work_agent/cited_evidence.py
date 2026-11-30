@@ -59,7 +59,9 @@ def disclosed_sources(tool, result):
             if entry.get("revision_url"):
                 links.add(entry["revision_url"])
         for entry in result.get("indirect_review_candidates", []):
-            links.update((entry["revision_url"], entry["via"]["revision_url"]))
+            links.add(entry["revision_url"])
+            if "source_task_id" in entry["via"]:
+                links.add(entry["via"]["revision_url"])
     if tool in {"read_project_note", "find_evidence_uses", "read_file", "read_saved_artifact",
                 "read_prior_artifact", "read_cited_evidence", "read_line_range"}:
         changes = result.get("evidence_changes", [])

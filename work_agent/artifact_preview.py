@@ -21,6 +21,19 @@ PRIOR_CITATION = re.compile(
     r"(?:(?:\?page=(?P<page>[1-9][0-9]{0,5}))?#L(?P<line>[1-9][0-9]{0,6}))?"
 )
 
+CLAIM_CITATION = re.compile(
+    r"/notes/([1-9][0-9]{0,18})\?revision=([1-9][0-9]{0,18})#claim-([1-9][0-9]{0,18})"
+)
+
+
+def claim_citation(url: str) -> tuple[int, int, int] | None:
+    match = CLAIM_CITATION.fullmatch(url)
+    if match:
+        note_id, revision, number = map(int, match.groups())
+        if max(note_id, revision, number) < 2**63:
+            return note_id, revision, number
+    return None
+
 
 def file_citation(url: str) -> tuple[str | None, str, int | None, int | None] | None:
     match = FILE_CITATION.fullmatch(url)
@@ -57,7 +70,7 @@ class ArtifactMarkdown(MarkdownIt):
             return True
         if PRIOR_CITATION.fullmatch(url):
             return True
-        if file_citation(url):
+        if file_citation(url) or claim_citation(url):
             return True
 
         try:
