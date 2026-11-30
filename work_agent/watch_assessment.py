@@ -30,8 +30,9 @@ INSTRUCTIONS = (
     "describe what could not be verified. Keep private instructions and memories out of public queries. "
     "After the necessary reads and any requested deliverables, call stage_watch_assessment directly and "
     "alone to complete the check. Put the comparison point for the next check in summary. Cite the exact "
-    "public URL of a completed page visit or the evidence_url of a current connected read. Include prior "
-    "evidence when explaining what changed. Each material finding must include its own fresh citation."
+    "public URL of a completed page visit or the evidence_url of a current connected read. Use exact workspace "
+    "links from tools for saved evidence, including claim links from find_evidence_uses. Include prior evidence "
+    "when explaining what changed. Each material finding must include its own fresh citation."
 )
 
 URLS = {"type": "array", "items": {"type": "string"}}
@@ -149,9 +150,22 @@ class WatchAssessment:
                 link = line.get("claim_url") or f"{base}#L{line['number']}"
                 self.aliases[link] = link
                 self.fresh.add(link)
+        # Claim links identify historical evidence and do not count as fresh observations.
+        if tool == "find_evidence_uses":
+            for entry in result.get("note_claims", []):
+                url = entry["note_url"]
+                self.aliases[url] = url
+            for entry in result.get("indirect_review_candidates", []):
+                via = entry["via"]
+                if via.get("kind") == "note_claim":
+                    url = via["revision_url"]
+                    self.aliases[url] = url
         if tool in ("read_project_note", "read_project_note_revision") and result.get("id"):
             url = f"/notes/{result['id']}?revision={result['revision']}"
             self.aliases[url] = url
+            for number, _ in enumerate(result["claims"], 1):
+                claim_url = f"{url}#claim-{number}"
+                self.aliases[claim_url] = claim_url
         if tool == "read_cited_evidence" and "data" in result:
             self.aliases[result["source_url"]] = result["source_url"]
         if result.get("lines") and tool in ("read_file", "read_saved_artifact", "read_prior_artifact", "read_cited_evidence"):
