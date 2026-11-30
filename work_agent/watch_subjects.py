@@ -111,7 +111,7 @@ def observer(store, subject):
             if latest is None:
                 raise ValueError("The watched file is unavailable.")
             page = _read_file({name: latest["content"].decode("utf-8")}, name, start_line, line_count)
-            page.update(revision=latest["revision"],
+            page.update(source_task_id=task, revision=latest["revision"],
                         source_url=f"/tasks/{task}/artifacts/{quote(name, safe='')}?revision={latest['revision']}")
         if not page["lines"] and (page["total_lines"] or start_line != 1):
             raise ValueError("This page starts after the end of the watched item.")

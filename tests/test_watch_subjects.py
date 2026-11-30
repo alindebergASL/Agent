@@ -1,10 +1,13 @@
+import json
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.quote_fixture import call, tool_outputs
 from work_agent.storage import Store
 from work_agent.watch_subjects import observer
 from work_agent.web import create_app
@@ -51,6 +54,72 @@ class WatchSubjectTests(unittest.TestCase):
         self.assertEqual(observed["lines"][0]["text"], "Use green.")
         self.assertTrue(observed["source_url"].endswith("?revision=2"))
         self.assertTrue(observed["starting_url"].endswith("?revision=1"))
+
+    def test_watched_lines_and_pinned_lines_can_be_linked_by_exact_revision_urls(self):
+        task = self.store.submit("Save the policy.", {})
+        self.assertEqual(self.store.claim(), task)
+        self.store.stage(task, "policy.md", "Use blue.\nKeep a review copy.")
+        self.store.complete(task, "Saved.")
+        watch = self.create({"source_task": task, "source_name": "policy.md", "source_revision": 1})
+        self.store.save_markdown(task, "policy.md", "Use green.\nKeep a review copy.", 1)
+        base = f"/tasks/{task}/artifacts/policy.md?revision="
+        old, new = base + "1#L1", base + "2#L1"
+        unread = base + "2#L2"
+
+        def link(call_id, source, earlier=old):
+            return call(call_id, "stage_evidence_change", new_source=source, earlier_source=earlier,
+                        relationship="supersedes", scope="Report color", reason="The color changed to green.")
+
+        def read(call_id, source):
+            return call(call_id, "read_cited_evidence", source_url=source, start_line=0, line_count=1)
+
+        class Model:
+            def respond(self, history, tools, instructions, **kwargs):
+                results = tool_outputs(history)
+                if "old" not in results:
+                    prior, = json.loads(history[0]["content"])["prior_artifacts"]
+                    items = [
+                        call("old", "read_prior_artifact", reference_id=prior["reference_id"],
+                             start_line=1, line_count=2),
+                        call("new", "observe_watch_subject", start_line=1, line_count=1),
+                        read("same-batch", new),
+                        link("same-batch-link", new),
+                    ]
+                elif "relate" not in results:
+                    alias = results["old"]["revision_url"] + "#L1"
+                    items = [read("reopen", new), read("unread", unread), read("wrong-revision", base + "3#L1"),
+                             link("unread-link", unread), link("wrong-revision-link", base + "3#L1"),
+                             link("same-line", alias), link("relate", new)]
+                else:
+                    items = [call("assess", "stage_watch_assessment", outcome="material", summary="Use green.",
+                                  evidence=[old, new], findings=[dict(key="color", title="Color changed",
+                                                                      why="Use green.", evidence=[old, new])])]
+                return {"status": "completed", "output": items}
+
+        with TestClient(create_app(self.directory, model=Model(), clock=lambda: NOW)) as client:
+            submitted = client.post(f"/watches/{watch}/check-now", follow_redirects=False)
+            self.assertEqual(submitted.status_code, 303)
+            assignment = submitted.headers["location"]
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline:
+                history = client.get(assignment + "/history").json()
+                if history["status"] in ("completed", "failed"):
+                    break
+                time.sleep(.025)
+            self.assertEqual(history["status"], "completed", history.get("error"))
+            results = tool_outputs(history["steps"])
+            self.assertEqual(results["reopen"]["lines"][0]["text"], "Use green.")
+            for rejected in ("same-batch", "same-batch-link", "unread", "wrong-revision", "unread-link",
+                             "wrong-revision-link", "same-line"):
+                with self.subTest(rejected=rejected):
+                    self.assertIn("error", results[rejected])
+            self.assertIn("two distinct, immutable source lines", results["same-line"]["error"])
+            self.assertEqual(results["relate"]["new_source"], new)
+            self.assertEqual(results["relate"]["earlier_source"], old)
+            for url in (new, old):
+                self.assertEqual(client.get(url).status_code, 200)
+            changes = self.store.evidence_changes(task, "policy.md", 1)["changes"]
+            self.assertEqual([(x["earlier_source"], x["new_source"]) for x in changes], [(old, new)])
 
     def test_note_preserves_starting_revision_and_exposes_current_claim_evidence(self):
         watch_id = self.create({"note_id": 1})
