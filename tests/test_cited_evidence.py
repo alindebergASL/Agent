@@ -44,3 +44,34 @@ class CitedEvidenceTests(unittest.TestCase):
         self.assertEqual(receipts["log"]["source"], "approval system")
         self.assertTrue(receipts["refresh"]["staged"])
         store.artifact_revision.assert_called_once_with(owner, "policy.md", 2)
+
+    def test_reassessment_can_follow_only_the_exact_historical_claim_and_its_sources(self):
+        claim = "/notes/4?revision=2#claim-1"
+        old_rule = "/tasks/" + "a" * 32 + "/artifacts/rules.md?revision=1#L1"
+        store = Mock()
+        store.project_note_by_id.return_value = {"scope": "Shipping", "claims": [
+            {"text": "Seal every crate.", "sources": [old_rule]}]}
+        store.artifact_revision.return_value = {"content": b"Seal every crate."}
+        def read(cid, url):
+            return call(cid, "read_cited_evidence", source_url=url, start_line=0, line_count=1)
+
+        model = Mock()
+        model.respond.side_effect = [
+            {"status": "completed", "output": [read("guess", claim.replace("claim-1", "claim-2")),
+                                               read("claim", claim), read("early", old_rule)]},
+            {"status": "completed", "output": [read("source", old_rule)]},
+            {"status": "completed", "output": [answer("The recorded policy still applies.")]},
+        ]
+        records = []
+        stage = Mock()
+        finding = {"title": "Review dispatch", "why": "Policy review", "evidence": [claim],
+                   "target": {"name": "decision.md"}}
+        run_assignment(model, "Reassess this decision.", {}, stage, Mock(), records.append,
+                       project_note_store=store, task_id="a"*32, stage_project_note=Mock(), watch_finding=finding)
+        results = tool_outputs(records)
+        self.assertIn("error", results["guess"])
+        self.assertIn("error", results["early"])
+        self.assertEqual(results["claim"]["source_url"], claim)
+        self.assertEqual(results["source"]["lines"][0]["text"], "Seal every crate.")
+        store.project_note_by_id.assert_called_once_with(4, 2)
+        stage.assert_not_called()

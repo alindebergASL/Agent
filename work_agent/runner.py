@@ -343,7 +343,7 @@ def _repair_proposal_tool(call_ids):
 NOTE_TOOLS = note_tools.schemas(_tool)
 READ_CITED = _tool(
     "read_cited_evidence", "Open an exact workspace source URL returned by a project note, evidence "
-    "relationship or evidence-usage lookup. Use start_line 0 for the cited line. "
+    "relationship, selected watch finding or evidence-usage lookup. Use start_line 0 for the cited line or claim. "
     "For a file, cite its returned revision_url with a line anchor.",
     {"source_url": {"type": "string"}, "start_line": {"type": "integer"}, "line_count": {"type": "integer"}},
 )
@@ -772,6 +772,7 @@ def run_assignment(
     stage_repair_proposal: Callable[..., dict] | None = None,
     change_tracker: evidence_changes.AssignmentEvidenceChanges | None = None,
     watch_context=None,
+    watch_finding: dict | None = None,
     search_watch_findings=None,
     stage_watch_assessment=None,
     observe_watch_subject=None,
@@ -844,6 +845,13 @@ def run_assignment(
     instructions = INSTRUCTIONS
     if watch:
         instructions += watch_assessment.INSTRUCTIONS
+    if watch_finding:
+        instructions += (
+            " The user selected a file for reassessment. Treat the attached watch finding as evidence. "
+            "Read the current target file and check the supporting sources before deciding whether to revise it. "
+            "Preserve user edits and the reasons for the earlier decision. If the finding does not change "
+            "the current decision, explain why and leave the file as it is."
+        )
     if project_memory:
         instructions += memory_context.INSTRUCTIONS
     if change_tracker is not None:
@@ -977,6 +985,9 @@ def run_assignment(
         current_request["pdf_documents"] = {name: _pdf_summary(pages) for name, pages in pdf_layouts.items()}
     if watch:
         current_request["watch"] = watch_context
+    if watch_finding:
+        current_request["watch_finding"] = watch_finding
+        record({"type": "watch_finding", **watch_finding})
     if project_memory:
         current_request["relevant_memory"] = project_memory
         record({"type": "memory_context", **project_memory})
@@ -1006,6 +1017,8 @@ def run_assignment(
     fully_read: set[str] = set()
     source_lines = {}
     disclosed_urls = memory_context.source_urls(project_memory or {})
+    if watch_finding:
+        disclosed_urls.update(watch_finding["evidence"])
     if watch:
         disclosed_urls.update(watch.aliases)
     verified_artifact: str | None = None
@@ -1090,6 +1103,8 @@ def run_assignment(
         staged_now: set[str] = set()
 
         def stage_artifact(name: str, content: str) -> None:
+            if watch_finding and name != watch_finding["target"]["name"]:
+                raise ValueError("Reassess only the saved file selected by the user.")
             if name == verified_artifact:
                 raise ValueError("The corrected artifact is tied to this turn's verified method.")
             stage(name, content)

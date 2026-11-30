@@ -2,6 +2,7 @@
 
 from urllib.parse import quote, unquote
 
+from .artifact_preview import claim_citation
 from .project_notes import LOCAL_SOURCE
 
 
@@ -57,6 +58,8 @@ def merge_lines(receipts, delivered):
 def disclosed_sources(tool, result):
     """Accept only named fields of application-owned results, never URLs found in source text."""
     links = set()
+    if tool == "read_cited_evidence" and "claim" in result:
+        links.update(result["claim"]["sources"])
     if tool == "observe_watch_subject":
         links.update(url + line_suffix(line) for url in line_source_urls(tool, result)
                      for line in result.get("lines", []))
@@ -87,6 +90,13 @@ def read_link(arguments, disclosed, store, current_task_id, pin_source, read_pag
     url = arguments["source_url"]
     if not isinstance(url, str) or url not in disclosed:
         raise ValueError("Choose an exact workspace URL already returned as evidence in this turn.")
+    claim = claim_citation(url)
+    if claim:
+        note_id, revision, number = claim
+        note = store.project_note_by_id(note_id, revision)
+        if note is None or number > len(note["claims"]):
+            raise ValueError("The cited note claim is unavailable.")
+        return {"source_url": url, "scope": note["scope"], "claim": note["claims"][number - 1]}
     match = LOCAL_SOURCE.fullmatch(url)
     if not match:
         raise ValueError("This link does not identify an immutable workspace source.")

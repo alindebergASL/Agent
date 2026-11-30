@@ -171,3 +171,67 @@ class WatchStoreTests(unittest.TestCase):
         self.assertEqual(context["previous"]["task_id"], first)
         self.assertEqual(context["previous_attempt"]["status"], "failed")
         self.assertEqual(context["previous_attempt"]["error"], "No source access.")
+
+    def test_reassess_exact_cited_decision_once_with_current_edits_and_turn_scoped_evidence(self):
+        def publish(name, content):
+            task = self.store.submit("Save " + name, {})
+            self.store.claim()
+            self.store.stage(task, name, content)
+            self.store.complete(task, "Saved.")
+            return task
+
+        policy = publish("policy.md", "Review every crate.")
+        decision = publish("decision.md", "Request a second review.")
+        watch = self.store.create_watch("Reevaluate dispatches.", "daily", None, "09:00", now=NOW,
+                                        subject={"source_task": policy, "source_name": "policy.md",
+                                                 "source_revision": 1})
+        self.store.save_markdown(policy, "policy.md", "Sealed crates are exempt.", 1)
+        self.store.save_markdown(decision, "decision.md", "Request a second review. Keep the receiving note.", 1)
+        task = self.store.enqueue_watch_now(watch, now=NOW)
+        self.store.claim()
+        old = f"/tasks/{policy}/artifacts/policy.md?revision=1"
+        new = f"/tasks/{policy}/artifacts/policy.md?revision=2"
+        target = f"/tasks/{decision}/artifacts/decision.md?revision=1"
+        evidence = [target + "#L1", old + "#L1", new + "#L1"]
+        self.store.stage_watch_assessment(
+            task, self.store.get_run(task)["turn_id"], outcome="material", summary="Rule changed.", evidence=evidence,
+            findings=[{"key": "new-rule", "title": "Sealed cases", "why": "This crate qualifies.",
+                       "evidence": evidence}],
+        )
+        self.store.complete(task, "Flagged.")
+        notice, = self.store.watch_attention()
+        choice, = notice["reassessment_targets"]
+        self.assertEqual(choice, {"task_id": decision, "name": "decision.md", "revision": 1, "url": target})
+        for invalid in (old, new, target.replace("revision=1", "revision=2")):
+            with self.assertRaises(ValueError):
+                self.store.reassess_watch_notice(watch, notice["id"], invalid)
+        blocker = self.store.follow_up(decision, "Work already queued.")
+        with self.assertRaisesRegex(ValueError, "not ready"):
+            self.store.reassess_watch_notice(watch, notice["id"], target)
+        self.store.stop_turn(decision, blocker)
+        start = Barrier(2)
+
+        def queue(_):
+            start.wait(timeout=5)
+            return Store(self.folder).reassess_watch_notice(watch, notice["id"], target)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, duplicate = pool.map(queue, range(2))
+        self.assertEqual(first, duplicate)
+        self.assertEqual(first[0], decision)
+        self.assertEqual(self.store.claim(), decision)
+        run = self.store.get_run(decision)
+        self.assertEqual(run["turn_id"], first[1])
+        self.assertEqual(run["watch_finding"], {"notice_id": notice["id"], "watch_id": watch, "title": "Sealed cases",
+                                                "why": "This crate qualifies.", "evidence": evidence, "target": choice})
+        self.assertEqual(run["artifacts"]["decision.md"]["revision"], 2)
+        self.store.initialize()
+        continued = self.store.continue_turn(decision, run["turn_id"])
+        self.assertEqual(self.store.claim(), decision)
+        self.assertEqual(self.store.get_run(decision)["watch_finding"], run["watch_finding"])
+        self.store.complete(decision, "Reassessed.", turn_id=continued)
+        self.assertEqual(self.store.reassess_watch_notice(watch, notice["id"], target), first)
+        self.assertEqual(len(self.store.watch_attention()), 1)
+        self.store.follow_up(decision, "New independent request.")
+        self.assertEqual(self.store.claim(), decision)
+        self.assertIsNone(self.store.get_run(decision)["watch_finding"])

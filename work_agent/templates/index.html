@@ -12,6 +12,12 @@
     <p class="help">{{ notice.request|truncate(110) }} · {{ notice.due_at|watch_time }}</p>
     <div class="watch-controls">
       <a href="{{ url_for('assignment', task_id=notice.task_id) }}">Open check</a>
+      {% for target in notice.reassessment_targets %}
+      <form action="{{ url_for('reassess_notice', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">
+        <input type="hidden" name="target_url" value="{{ target.url }}">
+        <button type="submit"{% if not enabled %} disabled{% endif %}>Reassess {{ target.name }} (cited revision {{ target.revision }})</button>
+      </form>
+      {% endfor %}
       <form action="{{ url_for('acknowledge_watch', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">
         <button type="submit" class="secondary">Mark reviewed</button>
       </form>

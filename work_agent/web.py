@@ -121,6 +121,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
                         stage_repair_proposal=lambda **fields: store.stage_repair_proposal(task_id, turn_id, **fields),
                         connected_catalog=catalog,
                         watch_context=watch,
+                        watch_finding=run.get("watch_finding"),
                         search_watch_findings=(lambda query, offset: watch_history.search(store, task_id, query, offset))
                         if watch else None,
                         stage_watch_assessment=(

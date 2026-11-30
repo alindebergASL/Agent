@@ -73,6 +73,8 @@ Open **Watches** to describe what to look for and when it deserves your attentio
 
 For example, one watch can follow changes to a return policy while another looks for grants your project qualifies for. Each check can use current project claims and compare fresh source evidence with its own earlier findings. A qualifying opportunity can appear on the first check. Open **Needs your attention** on the dashboard to see what changed and why. **Mark reviewed** preserves the finding in history. A source outage appears in the check history and preserves the last verified result. **Stop** ends future checks on that watch.
 
+When a finding cites a saved decision, choose **Reassess** beside the file you want to update. Its original assignment receives the finding and its evidence, reads the latest saved file, and can publish a revised decision. Submitting the same finding for that file twice opens the same assignment.
+
 Connected-source citations reopen the snapshot saved at check time. Public web citations keep the URL and visit record and open the publisher's current page. Shared note revisions support citations to exact uploads, saved revisions and connected-source snapshots.
 
 [Try the two-watch example](examples/watches/README.md) · [How the agent uses memory before acting](docs/knowledge-foundation.md)
