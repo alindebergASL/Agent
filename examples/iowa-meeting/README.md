@@ -31,6 +31,8 @@ docker compose up --build -d
 
 Record the model, commit, first-attempt outcome of each assignment, any retries, and which checks passed. If university guidance has changed since November 27, 2026, assess the result against the current official guidance and record the difference.
 
+To see whether a scope change surfaces the saved decision before a user asks to revise it, run the [pilot scope watch](watch-scope.md).
+
 ## Reference answers
 
 The [original](reference-original.md) and [revised](reference-revised.md) briefs illustrate two usable decisions. They are for the evaluator after the run. The exercise accepts different wording, citations and meeting questions when the evidence supports them.
