@@ -147,6 +147,57 @@ or [another](../uploads/missing#L2).
         cycle = self.store.evidence_uses(source, "checklist.md", 1)
         self.assertNotIn("checklist.md", [r["name"] for r in cycle["indirect_review_candidates"]])
 
+    def test_claim_paths_keep_the_exact_claim_when_the_note_changes(self):
+        source = self.store.submit("Record both rules.", {"policy.txt": b"Use two reviewers.",
+                                                         "other.txt": b"Use one reviewer."})
+        self.store.claim()
+        turn = self.store.get_task(source)["turns"][-1]["id"]
+        old_line = f"/tasks/{source}/uploads/policy.txt#L1"
+        new_line = f"/tasks/{source}/uploads/other.txt#L1"
+        self.store.stage_project_note(source, turn, "Dispatch", 0,
+                                      [{"text": "Use two reviewers.", "sources": [old_line]},
+                                       {"text": "Use one reviewer.", "sources": [new_line]}], "")
+        self.store.complete(source, "Saved.")
+        note_id = self.store.read_project_note("Dispatch")["id"]
+        original = f"/notes/{note_id}?revision=1#claim-1"
+        different = f"/notes/{note_id}?revision=1#claim-2"
+        decision = self.store.submit("Decide.", {})
+        self.store.claim()
+        self.store.stage(decision, "decision.md", f"[Basis]({original})")
+        self.store.stage(decision, "other.md", f"`[Literal]({original})` [Other]({different})")
+        self.store.stage(decision, "invalid.md", f"[Missing](/notes/{note_id}?revision=1#claim-3)")
+        self.store.complete(decision, "Saved.")
+        self.store.edit_project_note(note_id, 1, [{"text": "Use one reviewer.", "sources": [new_line],
+                                                  "supersedes": 1}], "Revised rule.")
+        with self.store._connection() as db:
+            db.execute("DROP TABLE report_claim_citations")
+        self.store.initialize()
+        self.store.initialize()
+
+        trace = self.store.find_evidence_uses(source, {"upload": "policy.txt"})
+        candidate, = trace["indirect_review_candidates"]
+        self.assertEqual(candidate["name"], "decision.md")
+        self.assertEqual(candidate["via"]["revision_url"], original)
+        candidates = self.store.evidence_uses(source, "other.txt", None)["indirect_review_candidates"]
+        self.assertEqual([(item["name"], item["via"]["revision_url"]) for item in candidates],
+                         [("other.md", different)])
+        model = Mock()
+        model.respond.side_effect = [
+            response(call("trace", "find_evidence_uses", source={"upload": "policy.txt"}, offset=0)),
+            response(answer("Found the saved decision.")),
+        ]
+        records = []
+        run_assignment(model, "What relied on the rule?", {"policy.txt": "Use two reviewers."},
+                       Mock(), Mock(), records.append, read_prior_artifact=Mock(), search_saved_work=Mock(),
+                       pin_saved_work=Mock(), find_evidence_uses=lambda which, offset:
+                       self.store.find_evidence_uses(source, which, offset))
+        result, = tool_outputs(records)["trace"]["indirect_review_candidates"]
+        self.assertEqual(result["candidate_id"], 1)
+        self.assertNotIn("candidate_id", result["via"])
+        with TestClient(create_app(self.data, Mock())) as browser:
+            self.assertIn(f'href="{original}"', browser.get(candidate["revision_url"]).text)
+            self.assertIn(f'href="{old_line}"', browser.get(original).text)
+
     def test_followup_traces_active_assignment_files_without_pinning_itself(self):
         source = self.store.submit("Review the policy", {"policy.txt": b"Use two reviewers."})
         self.store.claim()

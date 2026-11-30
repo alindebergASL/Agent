@@ -1155,8 +1155,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
         result = self.evidence_uses(*target, offset)
         for row in result["citing_revisions"] + result["indirect_review_candidates"]:
             row["same_assignment"] = row["source_task_id"] == task_id
-            if "via" in row:
-                row["via"]["same_assignment"] = row["via"]["source_task_id"] == task_id
+            via = row.get("via", {})
+            if "source_task_id" in via:
+                via["same_assignment"] = via["source_task_id"] == task_id
         return result
 
     def source_evidence(self, task_id: str, source_ref: str) -> dict | None:
@@ -1233,10 +1234,6 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 """,
                 ((task_id, draft["name"], draft["current"] + 1, draft["content"], active) for draft in drafts),
             )
-            for draft in drafts:
-                evidence_links.index_report(
-                    connection, self._upload_bytes, task_id, draft["name"], draft["current"] + 1, draft["content"]
-                )
             connection.execute(
                 """
                 INSERT INTO saved_methods (source_task_id, title, scope, procedure, evidence, updated_at)
@@ -1249,6 +1246,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 connection.execute("UPDATE evidence_changes SET published=1 WHERE turn_id=?", (active,))
             except project_notes.NoteConflict as exc:
                 raise RevisionConflict(str(exc)) from exc
+            for draft in drafts:
+                evidence_links.index_report(
+                    connection, self._upload_bytes, task_id, draft["name"], draft["current"] + 1, draft["content"]
+                )
             connection.execute("UPDATE repair_proposals SET published=1 WHERE turn_id=?", (active,))
             self._discard_drafts(connection, active)
             connection.execute(

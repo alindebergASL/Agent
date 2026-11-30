@@ -3,7 +3,7 @@
 import json
 from urllib.parse import quote
 
-from .artifact_preview import FILE_CITATION, PRIOR_CITATION, file_citation, markdown_preview
+from .artifact_preview import FILE_CITATION, PRIOR_CITATION, claim_citation, file_citation, markdown_preview
 
 
 PAGE_SIZE = 20
@@ -31,10 +31,26 @@ def initialize(connection, upload_bytes):
                            select.format(row="r", origin="project_note_revisions r,"))
         connection.execute("""CREATE TRIGGER index_note_evidence AFTER INSERT ON project_note_revisions BEGIN
             INSERT OR IGNORE INTO note_claim_citations """ + select.format(row="new", origin="") + "; END")
+    backfill_claims = not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='report_claim_citations'"
+    ).fetchone()
+    if backfill_claims:
+        connection.execute("""CREATE TABLE report_claim_citations (
+            note_id INTEGER NOT NULL, note_revision INTEGER NOT NULL, claim_number INTEGER NOT NULL,
+            report_task_id TEXT NOT NULL, report_name TEXT NOT NULL, report_revision INTEGER NOT NULL,
+            PRIMARY KEY(note_id, note_revision, claim_number, report_task_id, report_name, report_revision),
+            FOREIGN KEY(note_id, note_revision) REFERENCES project_note_revisions(note_id, revision),
+            FOREIGN KEY(report_task_id, report_name, report_revision) REFERENCES artifact_revisions(task_id, name, revision)
+        ) WITHOUT ROWID""")
     if connection.execute("SELECT 1 FROM sqlite_master WHERE name='artifact_citations'").fetchone():
         missing = connection.execute("SELECT DISTINCT source_task_id, source_name FROM pending_upload_citations").fetchall()
         for source_task_id, name in missing:
             resolve_pending(connection, upload_bytes, source_task_id, name)
+        if backfill_claims:
+            for task, name, revision, content in connection.execute(
+                "SELECT task_id, name, revision, content FROM artifact_revisions WHERE name LIKE '%.md'"
+            ):
+                _index_claim_citations(connection, (task, name, revision), _markdown_links(content))
         return
     # Zero identifies an upload (revisions start at 1) or a whole-file citation.
     connection.execute("""
@@ -89,47 +105,58 @@ def physical_pdf_page(connection, task, name, line):
         WHERE task_id=? AND name=? AND ? BETWEEN start_line AND end_line""", (task, name, line)).fetchone()
 
 
+def _markdown_links(content):
+    return [token.attrGet("href") for block in markdown_preview.parse(content.decode("utf-8"))
+            for token in block.children or () if token.type == "link_open"]
+
+
+def _index_claim_citations(connection, report, links):
+    citations = {target for href in links if (target := claim_citation(href))}
+    connection.executemany("""INSERT OR IGNORE INTO report_claim_citations
+        SELECT note_id, revision, ?, ?, ?, ? FROM project_note_revisions
+        WHERE note_id=? AND revision=? AND json_array_length(claims)>=?""",
+        ((number, *report, note_id, revision, number) for note_id, revision, number in citations))
+
+
 def index_report(connection, upload_bytes, task_id, name, revision, content):
     if not name.endswith(".md"):
         return
     citations = set()
     pending = set()
     lengths = {}
-    for block in markdown_preview.parse(content.decode("utf-8")):
-        for token in block.children or ():
-            if token.type != "link_open":
+    links = _markdown_links(content)
+    for href in links:
+        direct = file_citation(href)
+        prior = PRIOR_CITATION.fullmatch(href)
+        if direct:
+            source_task, source_name, source_revision, source_line = direct
+            target = (source_task or task_id, source_name, source_revision or 0)
+            line = source_line or 0
+            page = FILE_CITATION.fullmatch(href)["page"]
+        elif prior and int(prior["reference"]) <= 2**63 - 1:
+            row = connection.execute("""SELECT source_task_id, name, COALESCE(revision, 0) FROM prior_artifacts
+                WHERE task_id=? AND reference_id=?""", (task_id, int(prior["reference"]))).fetchone()
+            if row is None:
                 continue
-            href = token.attrGet("href")
-            direct = file_citation(href)
-            prior = PRIOR_CITATION.fullmatch(href)
-            if direct:
-                source_task, source_name, source_revision, source_line = direct
-                target = (source_task or task_id, source_name, source_revision or 0)
-                line = source_line or 0
-                page = FILE_CITATION.fullmatch(href)["page"]
-            elif prior and int(prior["reference"]) <= 2**63 - 1:
-                row = connection.execute("""SELECT source_task_id, name, COALESCE(revision, 0) FROM prior_artifacts
-                    WHERE task_id=? AND reference_id=?""", (task_id, int(prior["reference"]))).fetchone()
-                if row is None:
-                    continue
-                target = tuple(row)
-                line = int(prior["line"] or 0)
-                page = prior["page"]
-            else:
-                continue
-            physical = physical_pdf_page(connection, *target[:2], line) if line and not target[2] else None
-            if physical and not physical["has_text"]:
-                continue
-            if page and (not physical or physical["number"] != int(page)):
-                continue
-            if target not in lengths:
-                lengths[target] = _source_length(connection, upload_bytes, target)
-            if lengths[target] is None:
-                pending.add((*target[:2], task_id, name, revision, line))
-            elif line <= lengths[target]:
-                citations.add((*target, task_id, name, revision, line))
+            target = tuple(row)
+            line = int(prior["line"] or 0)
+            page = prior["page"]
+        else:
+            continue
+        physical = physical_pdf_page(connection, *target[:2], line) if line and not target[2] else None
+        if physical and not physical["has_text"]:
+            continue
+        if page and (not physical or physical["number"] != int(page)):
+            continue
+        if target not in lengths:
+            lengths[target] = _source_length(connection, upload_bytes, target)
+        if lengths[target] is None:
+            pending.add((*target[:2], task_id, name, revision, line))
+        elif line <= lengths[target]:
+            citations.add((*target, task_id, name, revision, line))
     connection.executemany("INSERT INTO artifact_citations VALUES (?, ?, ?, ?, ?, ?, ?)", citations)
     connection.executemany("INSERT OR IGNORE INTO pending_upload_citations VALUES (?, ?, ?, ?, ?, ?)", pending)
+    _index_claim_citations(connection, (task_id, name, revision), links)
 
 
 def resolve_pending(connection, upload_bytes, task_id, name):
@@ -217,31 +244,59 @@ def _line_numbers(encoded):
     return [n or None for n in sorted(map(int, encoded.split(",")))]
 
 
-def _indirect_uses(connection, target, offset):
-    # Exactly two citation edges. Each node is an immutable file revision.
+def _indirect_uses(connection, target, source_base, offset):
+    # Both paths have exactly two citation edges and immutable endpoints.
     # A source appearing again anywhere in the path closes a cycle and is excluded.
     rows = connection.execute("""
-        WITH direct AS (
+        WITH source_bases(base) AS (
+          SELECT ? UNION ALL SELECT ?||'?page='||number FROM pdf_upload_pages
+          WHERE task_id=? AND name=? AND ?=0
+        ), direct AS (
           SELECT report_task_id, report_name, report_revision, group_concat(line) AS source_lines
           FROM artifact_citations
           WHERE (source_task_id, source_name, source_revision)=(?,?,?)
             AND (report_task_id, report_name, report_revision)!=(source_task_id, source_name, source_revision)
           GROUP BY report_task_id, report_name, report_revision
+        ), paths AS (
+          SELECT 0 AS via_claim, d.report_task_id AS via_task, d.report_name AS via_name,
+                 d.report_revision AS via_revision, d.source_lines AS via_lines, NULL AS note_id, NULL AS claim_number,
+                 c.report_task_id, c.report_name, c.report_revision, group_concat(c.line) AS cited_lines
+          FROM direct d JOIN artifact_citations c ON
+              (c.source_task_id, c.source_name, c.source_revision)=(d.report_task_id, d.report_name, d.report_revision)
+          WHERE (c.report_task_id, c.report_name, c.report_revision)!=(?,?,?)
+            AND (c.report_task_id, c.report_name, c.report_revision)!=(d.report_task_id, d.report_name, d.report_revision)
+          GROUP BY d.report_task_id, d.report_name, d.report_revision, c.report_task_id, c.report_name, c.report_revision
+          UNION ALL
+          SELECT DISTINCT 1, NULL, n.scope, c.note_revision, NULL, c.note_id, c.claim_number,
+                 c.report_task_id, c.report_name, c.report_revision, NULL
+          FROM note_claim_citations s JOIN report_claim_citations c
+            ON (c.note_id, c.note_revision, c.claim_number)=(s.note_id, s.revision, s.claim_index+1)
+          JOIN project_notes n ON n.id=c.note_id
+          WHERE s.source_base IN (SELECT base FROM source_bases)
+            AND (c.report_task_id, c.report_name, c.report_revision)!=(?,?,?)
         )
-        SELECT d.report_task_id, d.report_name, d.report_revision, d.source_lines,
-               c.report_task_id, c.report_name, c.report_revision, group_concat(c.line),
-               (SELECT MAX(revision) FROM artifact_revisions WHERE task_id=c.report_task_id AND name=c.report_name)
-        FROM direct d JOIN artifact_citations c ON
-            (c.source_task_id, c.source_name, c.source_revision)=(d.report_task_id, d.report_name, d.report_revision)
-        WHERE (c.report_task_id, c.report_name, c.report_revision)!=(?,?,?)
-          AND (c.report_task_id, c.report_name, c.report_revision)!=(d.report_task_id, d.report_name, d.report_revision)
-        GROUP BY d.report_task_id, d.report_name, d.report_revision, c.report_task_id, c.report_name, c.report_revision
-        ORDER BY d.report_task_id, d.report_name, d.report_revision DESC, c.report_task_id, c.report_name, c.report_revision DESC
-        LIMIT ? OFFSET ?""", (*target, *target, PAGE_SIZE + 1, offset)).fetchall()
-    return [{"source_task_id": row[4], "name": row[5], "revision": row[6], "current": row[6] == row[8],
-             "lines": _line_numbers(row[7]),
-             "via": {"source_task_id": row[0], "name": row[1], "revision": row[2], "lines": _line_numbers(row[3])}}
-            for row in rows]
+        SELECT p.*, (SELECT MAX(revision) FROM artifact_revisions
+                     WHERE task_id=p.report_task_id AND name=p.report_name) AS latest
+        FROM paths p
+        ORDER BY via_claim, via_task, via_name, via_revision DESC, note_id, claim_number,
+                 report_task_id, report_name, report_revision DESC
+        LIMIT ? OFFSET ?""", (source_base, source_base, *target, *target, *target, *target, PAGE_SIZE + 1, offset))
+    result = []
+    for row in rows:
+        revision = row["via_revision"]
+        if row["via_claim"]:
+            note_id, number = row["note_id"], row["claim_number"]
+            via = {"kind": "note_claim", "note_id": note_id, "scope": row["via_name"], "revision": revision,
+                   "claim_number": number, "revision_url": f"/notes/{note_id}?revision={revision}#claim-{number}"}
+            lines = [number]
+        else:
+            via = {"source_task_id": row["via_task"], "name": row["via_name"], "revision": revision,
+                   "lines": _line_numbers(row["via_lines"])}
+            lines = _line_numbers(row["cited_lines"])
+        result.append({"source_task_id": row["report_task_id"], "name": row["report_name"],
+                       "revision": row["report_revision"], "current": row["report_revision"] == row["latest"],
+                       "lines": lines, "via": via})
+    return result
 
 
 def uses(connection, task_id, name, revision, offset=0):
@@ -284,8 +339,9 @@ def uses(connection, task_id, name, revision, offset=0):
     claims = [{"note_id": n[0], "scope": n[1], "revision": n[2], "reason": n[3],
                "claim": json.loads(n[4]), "current_revision": n[5],
                "note_url": f"/notes/{n[0]}?revision={n[2]}#claim-{n[6]+1}"} for n in notes[:PAGE_SIZE]]
-    indirect = _indirect_uses(connection, target, offset)
-    for row in [*citing, *indirect[:PAGE_SIZE], *(item["via"] for item in indirect[:PAGE_SIZE])]:
+    indirect = _indirect_uses(connection, target, source_base, offset)
+    intermediates = [item["via"] for item in indirect[:PAGE_SIZE] if "source_task_id" in item["via"]]
+    for row in [*citing, *indirect[:PAGE_SIZE], *intermediates]:
         row["revision_url"] = f"/tasks/{row['source_task_id']}/artifacts/{quote(row['name'], safe='')}?revision={row['revision']}"
     return {"citing_revisions": citing, "indirect_review_candidates": indirect[:PAGE_SIZE], "note_claims": claims,
             "related_assignments": [{"task_id": r[0], "pinned": bool(r[1]), "read": bool(r[2])} for r in readers[:PAGE_SIZE]],

@@ -267,7 +267,8 @@ FIND_EVIDENCE_USES = _tool(
     "find_evidence_uses",
     "Trace which published report revisions cite a current file or a selected earlier file. Use this when evidence "
     "changes or the user asks what relied on it. Indirect review candidates cite an intermediate report revision "
-    "(via). Check both links before revising a conclusion. A pin or read alone does not establish reliance. "
+    "or exact project-note claim (via). Read a claim's note revision by scope and revision. "
+    "Check both links before revising a conclusion. A pin or read alone does not establish reliance. "
     "Open a returned candidate to check its reasoning. Use next_offset for more results.",
     {"source": {"anyOf": [
         {"type": "integer", "description": "A delivered reference_id for a selected earlier file."},
@@ -953,7 +954,8 @@ def run_assignment(
             raise InvalidToolArguments("Choose a listed original upload, listed saved revision, or delivered earlier reference ID.")
         result = find_evidence_uses(source, offset)
         indirect = result.get("indirect_review_candidates", [])
-        for row in [*result["citing_revisions"], *indirect, *(item["via"] for item in indirect)]:
+        intermediates = [item["via"] for item in indirect if "source_task_id" in item["via"]]
+        for row in [*result["citing_revisions"], *indirect, *intermediates]:
             if not row.get("same_assignment"):
                 row["candidate_id"] = register_candidate(row["source_task_id"], row["name"], row["revision"])
         return result

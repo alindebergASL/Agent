@@ -20,7 +20,11 @@
   {% if indirect_review_candidates %}<h2>Indirect decisions to review</h2>
   <ul>{% for row in indirect_review_candidates %}
     <li><a href="{{ url_for('artifact', task_id=row.source_task_id, name=row.name) }}?revision={{ row.revision }}">{{ row.name }}, revision {{ row.revision }}</a>
-    cites <a href="{{ url_for('artifact', task_id=row.via.source_task_id, name=row.via.name) }}?revision={{ row.via.revision }}">{{ row.via.name }}, revision {{ row.via.revision }}</a>,
+    cites {% if row.via.kind == "note_claim" %}
+      <a href="{{ row.via.revision_url }}">{{ row.via.scope }}, revision {{ row.via.revision }}, claim {{ row.via.claim_number }}</a>,
+    {% else %}
+      <a href="{{ url_for('artifact', task_id=row.via.source_task_id, name=row.via.name) }}?revision={{ row.via.revision }}">{{ row.via.name }}, revision {{ row.via.revision }}</a>,
+    {% endif %}
     which cites this source.</li>
   {% endfor %}</ul>{% endif %}
   {% if note_claims %}<h2>Project note claims</h2>
