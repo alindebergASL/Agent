@@ -65,8 +65,8 @@ def is_upload_name(name: str) -> bool:
 
 class ArtifactMarkdown(MarkdownIt):
     def validateLink(self, url: str) -> bool:
-        # Allow same-assignment source rows without opening arbitrary relative URLs.
-        if re.fullmatch(r"\.\./evidence/[a-f0-9]{32}", url):
+        # Connected receipts can belong to this assignment or to the check that resumed it.
+        if re.fullmatch(r"(?:\.\.|/tasks/[a-f0-9]{32})/evidence/[a-f0-9]{32}", url):
             return True
         if PRIOR_CITATION.fullmatch(url):
             return True

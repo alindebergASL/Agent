@@ -1,0 +1,3 @@
+issuer_id,item_id,kind,status,subject,detail
+Iowa,LAB-7,agenda,confirmed,Argon walk-through,Operator confirmation and storage validation are both pending. Prepare captured output for both segments.
+Iowa State,LAB-7,operator,confirmed,Lab walk-through,Casey Jones will operate the session.

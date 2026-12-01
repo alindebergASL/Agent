@@ -27,7 +27,7 @@ from .artifact_preview import is_upload_name, markdown_preview
 from .connected_sources import ConnectedSources
 from .evidence_changes import AssignmentEvidenceChanges
 from . import watch_history, watch_subjects
-from .runner import AssignmentError, NeedsUserInput, OpenAIModel, run_assignment
+from .runner import AssignmentError, EvidenceWait, NeedsUserInput, OpenAIModel, run_assignment
 from .scheduling import PACIFIC, WEEKDAYS, format_pacific, parse_schedule_time, utc_now
 from .storage import (
     InactiveTurn, MAX_ARTIFACT_BYTES, MAX_FILES, MAX_SCHEDULE_REQUEST_CHARS, METHOD_FIELD_LIMITS,
@@ -122,6 +122,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
                         connected_catalog=catalog,
                         watch_context=watch,
                         watch_finding=run.get("watch_finding"),
+                        evidence_answer=run.get("evidence_answer"),
                         search_watch_findings=(lambda query, offset: watch_history.search(store, task_id, query, offset))
                         if watch else None,
                         stage_watch_assessment=(
@@ -136,6 +137,9 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
                             task_id, title, scope, procedure, evidence, turn_id=turn_id,
                         ),
                     )
+            except EvidenceWait as pause:
+                store.wait_for_evidence(task_id, pause.question, turn_id=turn_id,
+                                        source_tool=pause.source_tool, condition=pause.condition, now=clock())
             except NeedsUserInput as pause:
                 store.wait_for_input(task_id, pause.question, turn_id=turn_id)
             else:

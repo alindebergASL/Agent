@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime
 
-from . import watch_subjects
+from . import evidence_waits, watch_subjects
 from .artifact_preview import file_citation
 from .watch_assessment import public_url
 from .scheduling import PACIFIC, latest_occurrence, next_occurrence, parse_schedule_time
@@ -87,9 +87,10 @@ def occurrence(weekday, local_time, now, *, upcoming):
 
 NOTICE_SELECT = """
     SELECT f.id,f.watch_id,w.request,f.task_id,c.due_at,f.event_key AS key,f.title,f.why,f.evidence,
-           s.source_task,s.source_name
+           s.source_task,s.source_name,answered.task_id AS resumed_task_id
     FROM watch_findings f JOIN watches w ON w.id=f.watch_id JOIN watch_checks c ON c.task_id=f.task_id
     LEFT JOIN watch_subjects s ON s.watch_id=f.watch_id
+    LEFT JOIN evidence_waits e ON e.notice_id=f.id LEFT JOIN turns answered ON answered.id=e.answer_turn_id
 """
 
 
@@ -197,16 +198,18 @@ def context(connection, task_id):
             break
         events.append(event)
         remaining -= size + 2
-    return {**dict(watch), "required_urls": required_pages(connection, watch["watch_id"]),
+    return {**dict(watch), "evidence_wait": evidence_waits.for_watch(connection, watch["watch_id"]),
+            "required_urls": required_pages(connection, watch["watch_id"]),
             "subject": watch_subjects.load(connection, watch["watch_id"]),
             "baseline": check_memory(baseline), "previous": check_memory(previous),
             "previous_attempt": check_memory(attempt), "known_events": events, "has_older_findings": has_older_findings}
 
 
 
-def publish(connection, task_id, turn_id):
+def publish(store, connection, task_id, turn_id):
     check = connection.execute(
-        "SELECT id,watch_id FROM watch_checks WHERE task_id=? AND outcome IS NULL", (task_id,)
+        """SELECT c.id,c.watch_id,w.stopped_at FROM watch_checks c JOIN watches w ON w.id=c.watch_id
+           WHERE c.task_id=? AND c.outcome IS NULL""", (task_id,)
     ).fetchone()
     if check is None:
         return
@@ -219,8 +222,16 @@ def publish(connection, task_id, turn_id):
     ).fetchone():
         raise WatchError("A newer watch check has already completed. Its findings take precedence.")
 
+    findings = json.loads(draft["findings"])
+    wait = evidence_waits.for_watch(connection, check["watch_id"])
+    if wait:
+        if check["stopped_at"] is not None:
+            raise WatchError("The assignment's evidence wait has ended.")
+        if len(findings) > 1:
+            raise WatchError("Use one finding to answer the pending question.")
+
     new_findings = []
-    for finding in json.loads(draft["findings"]):
+    for finding in findings:
         cursor = connection.execute(
             """INSERT INTO watch_findings(watch_id,task_id,event_key,title,why,evidence)
                VALUES(?,?,?,?,?,?) ON CONFLICT(watch_id,event_key) DO NOTHING""",
@@ -229,6 +240,11 @@ def publish(connection, task_id, turn_id):
         )
         if cursor.rowcount:
             new_findings.append(finding)
+            if wait:
+                try:
+                    evidence_waits.deliver(store, connection, wait, task_id, turn_id, cursor.lastrowid)
+                except ValueError as exc:
+                    raise WatchError(str(exc)) from exc
     outcome, summary = draft["outcome"], draft["summary"]
     if outcome == "material" and not new_findings:
         outcome = "unchanged"
@@ -271,7 +287,9 @@ class WatchStore:
 
     def list_watches(self):
         with self._connection() as conn:
-            return [dict(row) for row in conn.execute("SELECT * FROM watches ORDER BY stopped_at IS NOT NULL,id DESC")]
+            return [dict(row) for row in conn.execute(
+                """SELECT w.*, e.watch_id AS evidence_wait FROM watches w LEFT JOIN evidence_waits e ON e.watch_id=w.id
+                   ORDER BY w.stopped_at IS NOT NULL,w.id DESC""")]
 
     def get_watch(self, watch_id):
         with self._connection() as conn:
@@ -280,7 +298,8 @@ class WatchStore:
             if row is None:
                 return None
             history = conn.execute(CHECK_SELECT + " WHERE c.watch_id=? ORDER BY c.id DESC", (watch_id,))
-            return {**dict(row), "required_urls": required_pages(conn, watch_id),
+            return {**dict(row), "evidence_wait": evidence_waits.for_watch(conn, watch_id),
+                    "required_urls": required_pages(conn, watch_id),
                     "subject": watch_subjects.load(conn, watch_id),
                     "checks": [check_record(r) for r in history]}
 
@@ -317,7 +336,8 @@ class WatchStore:
             # may already have read its sources, and a waiting one is paused. Preserve
             # that due time until either check finishes so new evidence is not skipped.
             due = conn.execute("""
-                SELECT * FROM watches w WHERE w.stopped_at IS NULL AND w.next_run_at<=?
+                SELECT w.*, e.watch_id AS evidence_wait FROM watches w LEFT JOIN evidence_waits e ON e.watch_id=w.id
+                WHERE w.stopped_at IS NULL AND w.next_run_at<=?
                     AND NOT EXISTS (
                         SELECT 1 FROM watch_checks c JOIN tasks t ON t.id=c.task_id
                         WHERE c.watch_id=w.id AND c.outcome IS NULL AND t.status IN ('running','waiting')
@@ -325,11 +345,15 @@ class WatchStore:
                 ORDER BY w.next_run_at,w.id""", (epoch,)).fetchall()
             queued = []
             for watch in due:
-                at = parse_schedule_time(watch["local_time"])
-                instant = occurrence(watch["weekday"], at, now, upcoming=False)
+                if watch["evidence_wait"]:
+                    instant = epoch
+                    upcoming = instant + evidence_waits.INTERVAL_SECONDS
+                else:
+                    at = parse_schedule_time(watch["local_time"])
+                    instant = occurrence(watch["weekday"], at, now, upcoming=False)
+                    upcoming = occurrence(watch["weekday"], at, now, upcoming=True)
                 queued.append(self._queue_watch(conn, watch, instant, manual=False))
-                conn.execute("UPDATE watches SET next_run_at=? WHERE id=?",
-                             (occurrence(watch["weekday"], at, now, upcoming=True), watch["id"]))
+                conn.execute("UPDATE watches SET next_run_at=? WHERE id=?", (upcoming, watch["id"]))
             return queued
 
     def stop_watch(self, watch_id, *, now):

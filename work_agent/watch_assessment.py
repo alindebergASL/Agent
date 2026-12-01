@@ -35,6 +35,17 @@ INSTRUCTIONS = (
     "when explaining what changed. Each material finding must include its own fresh citation."
 )
 
+EVIDENCE_WAIT_INSTRUCTIONS = (
+    " This watch answers one open question for a waiting assignment. Read the named source_tool and "
+    "evaluate the full evidence_wait.condition, including identity, scope and effective terms. An unrelated "
+    "record, partial answer or ambiguous match leaves the assignment waiting. Use baseline on the first "
+    "nonmatching check and unchanged thereafter. If the source is unavailable or incompletely read, report "
+    "unavailable. As soon as the condition is satisfied, including on the first check, report material with "
+    "exactly one finding stating the answer and record identifiers. In that finding cite only the fresh "
+    "connected receipts from the named tool that support the answer. The original assignment handles the work."
+)
+
+
 URLS = {"type": "array", "items": {"type": "string"}}
 FINDING = {
     "key": {"type": "string", "description": "Stable identity of this specific event or change."},
@@ -81,6 +92,8 @@ class WatchAssessment:
         self.task_id = task_id
         self.aliases = {}
         self.fresh = set()
+        self.wait_source = (context.get("evidence_wait") or {}).get("source_tool")
+        self.wait_receipts = set()
         self.incomplete = set()
         self.completed_requests = set()
         self.workspace_pages = {}
@@ -139,6 +152,8 @@ class WatchAssessment:
                             self.incomplete.add(next_read)
             if alias:
                 self.fresh.add(url)
+                if tool == self.wait_source:
+                    self.wait_receipts.add(url)
             return
         if tool == "observe_watch_subject" and result.get("observed_workspace_subject"):
             base = result["source_url"]
@@ -203,6 +218,11 @@ class WatchAssessment:
         if not isinstance(findings, list) or bool(findings) != (outcome == "material"):
             raise ValueError("Include actionable findings only for material results.")
         evidence = self.evidence_urls(args["evidence"])
+        if self.wait_source and outcome != "unavailable":
+            if not self.wait_receipts.intersection(evidence):
+                raise ValueError("Cite a fresh receipt from the connected tool named in evidence_wait.")
+            if outcome == "material" and len(findings) != 1:
+                raise ValueError("Provide one finding answering the waiting assignment's question.")
         if outcome != "unavailable":
             if self.context.get("subject") and not self.workspace_pages:
                 raise ValueError("Read the attached current workspace subject before assessing this watch, or report unavailable.")
@@ -230,6 +250,8 @@ class WatchAssessment:
             ):
                 raise ValueError("Give each finding a stable key, title, implication and sources.")
             citations = self.evidence_urls(item["evidence"])
+            if self.wait_source and not set(citations).issubset(self.wait_receipts):
+                raise ValueError("An evidence wait finding may cite only fresh receipts from its named tool.")
             if not set(citations).issubset(evidence) or not self.fresh.intersection(citations):
                 raise ValueError("Each finding needs fresh evidence, also included in the check's evidence.")
             checked.append({**item, "evidence": citations})

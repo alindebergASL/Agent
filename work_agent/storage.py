@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
 from . import memory_context, project_notes
-from . import evidence_changes, evidence_links, repair_proposals
+from . import evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
 from .scheduling import latest_occurrence, next_occurrence, parse_schedule_time, scheduled_request
 
@@ -194,7 +194,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version < SCHEMA_VERSION:
                 self._upgrade_turn_schema(connection)
-            schema = SCHEMA + project_notes.SCHEMA + evidence_changes.SCHEMA + watches.SCHEMA + repair_proposals.SCHEMA
+            schema = SCHEMA + project_notes.SCHEMA + evidence_changes.SCHEMA + watches.SCHEMA + evidence_waits.SCHEMA + repair_proposals.SCHEMA
             for statement in schema.split(";"):
                 if statement.strip():
                     connection.execute(statement)
@@ -708,6 +708,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             task["watch_id"] = watch["watch_id"] if watch else None
             task["uploads"] = [upload["name"] for upload in self._uploads(connection, task_id)]
             task["turns"] = self._turns(connection, task_id)
+            latest = task["turns"][-1]
+            task["evidence_wait"] = evidence_waits.for_turn(connection, latest["id"])
+            task["can_retry_evidence_answer"] = evidence_waits.can_retry(connection, task_id, latest)
             task["events"] = [
                 event["message"]
                 for event in connection.execute(
@@ -729,8 +732,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             dict(row)
             for row in connection.execute(
                 """
-                SELECT id, request, status, kind, created_at, response, error
-                FROM turns WHERE task_id = ? ORDER BY id
+                SELECT t.id,t.request,t.status,t.kind,t.created_at,t.response,t.error,e.watch_id AS evidence_watch_id
+                FROM turns t LEFT JOIN evidence_waits e ON e.answer_turn_id=t.id WHERE t.task_id=? ORDER BY t.id
                 """,
                 (task_id,),
             )
@@ -765,15 +768,38 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             return self._queue_turn(connection, task_id, request, "follow-up", sources)
 
     def wait_for_input(self, task_id: str, question: str, *, turn_id: int) -> None:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._wait(connection, task_id, turn_id, question)
+
+    def _wait(self, connection, task_id, turn_id, question):
         question = question.strip()
         if not question:
             raise ValueError("Enter a question for the user.")
+        active = self._running_turn(connection, task_id, turn_id)
+        self._discard_drafts(connection, active)
+        connection.execute("UPDATE turns SET status='waiting',response=? WHERE id=?", (question, active))
+        connection.execute("UPDATE tasks SET status='waiting',response=? WHERE id=?", (question, task_id))
+
+    def wait_for_evidence(self, task_id, question, *, turn_id, source_tool, condition, now):
+        if not isinstance(source_tool, str) or not 1 <= len(source_tool) <= 64:
+            raise ValueError("Choose a connected source tool.")
+        if not all(isinstance(value, str) and 0 < len(value.strip()) <= 1000 and "\x00" not in value
+                   for value in (condition, question)):
+            raise ValueError("Describe the question and condition in up to 1,000 characters each.")
+        epoch = self._schedule_epoch(now)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            active = self._running_turn(connection, task_id, turn_id)
-            self._discard_drafts(connection, active)
-            connection.execute("UPDATE turns SET status = 'waiting', response = ? WHERE id = ?", (question, active))
-            connection.execute("UPDATE tasks SET status = 'waiting', response = ? WHERE id = ?", (question, task_id))
+            if connection.execute("SELECT 1 FROM watch_checks WHERE task_id=?", (task_id,)).fetchone():
+                raise ValueError("A watch check cannot start another evidence wait.")
+            self._wait(connection, task_id, turn_id, question)
+            watch_id = connection.execute(
+                """INSERT INTO watches(request,cadence,local_time,next_run_at)
+                   VALUES(?,'daily','00:00',?) RETURNING id""", (condition.strip(), epoch)
+            ).fetchone()["id"]
+            connection.execute("INSERT INTO evidence_waits(watch_id,waiting_turn_id,source_tool) VALUES(?,?,?)",
+                               (watch_id, turn_id, source_tool))
+            return watch_id
 
     def answer(
         self, task_id: str, expected_turn_id: int, request: str, uploads: dict[str, bytes] | None = None,
@@ -787,6 +813,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             turn = self._expected_turn(connection, task_id, expected_turn_id)
             if turn["status"] != "waiting":
                 raise ValueError("This assignment is no longer waiting for an answer.")
+            evidence_waits.cancel(connection, turn["id"])
             return self._queue_turn(connection, task_id, request, "answer", sources)
 
     def _queue_turn(
@@ -824,6 +851,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             turn = self._expected_turn(connection, task_id, expected_turn_id)
             if turn["status"] not in ("queued", "running", "waiting"):
                 raise ValueError("Only a queued, running, or waiting turn can be stopped.")
+            evidence_waits.cancel(connection, turn["id"])
             connection.execute("UPDATE turns SET status = 'stopped' WHERE id = ?", (turn["id"],))
             connection.execute("UPDATE tasks SET status = 'stopped', response = NULL WHERE id = ?", (task_id,))
             self._discard_drafts(connection, turn["id"])
@@ -845,8 +873,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = self._expected_turn(connection, task_id, expected_turn_id)
-            if turn["status"] != "interrupted":
-                raise ValueError("Only an interrupted turn can be continued.")
+            if turn["status"] != "interrupted" and not evidence_waits.can_retry(connection, task_id, turn):
+                raise ValueError("Only an interrupted turn or failed evidence answer can be continued.")
             return self._queue_turn(connection, task_id, turn["request"], "continuation")
 
     def claim(self) -> str | None:
@@ -903,6 +931,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 if following["kind"] == "continuation":
                     continue
                 content = previous["request"]
+                if source_turn.get("evidence_watch_id"):
+                    source = evidence_waits.answer_context(connection, source_turn["id"])
+                    content = json.dumps({"request": content, "evidence_answer": source})
                 if source_turn["kind"] != "initial" and source_turn.get("attached_files"):
                     content = json.dumps({"request": content, "attached_files": source_turn["attached_files"]})
                 messages.append({"role": "user", "content": content})
@@ -919,6 +950,16 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             )
             if active["kind"] != "continuation":
                 source_turn = active
+            request_turn_id = next(t["id"] for t in reversed(turns) if t["kind"] in ("initial", "follow-up"))
+            evidence_answer = None
+            for turn in reversed(turns):
+                if turn["id"] < request_turn_id:
+                    break
+                if turn.get("evidence_watch_id"):
+                    evidence_answer = evidence_waits.answer_context(connection, turn["id"])
+                    if turn["id"] != source_turn["id"]:
+                        evidence_answer["historical"] = True
+                    break
             return {
                 "turn_id": active["id"],
                 "request": active["request"],
@@ -926,9 +967,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 "attached_files": source_turn.get("attached_files", []),
                 "prior_messages": messages,
                 "watch": watches.context(connection, task_id),
-                "watch_finding": watches.reassessment_context(connection, next(
-                    turn["id"] for turn in reversed(turns) if turn["kind"] in ("initial", "follow-up")
-                )),
+                "evidence_answer": evidence_answer,
+                "watch_finding": watches.reassessment_context(connection, request_turn_id),
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
                 "artifacts": {
                     row["name"]: {"revision": row["revision"], "author": row["author"]} for row in artifacts
@@ -1207,7 +1247,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
             try:
-                watch_outcome = watches.publish(connection, task_id, active)
+                watch_outcome = watches.publish(self, connection, task_id, active)
             except watches.WatchError as exc:
                 raise RevisionConflict(str(exc)) from exc
             # Partial observations can explain an outage, but cannot justify

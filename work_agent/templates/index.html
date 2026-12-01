@@ -11,6 +11,7 @@
     {{ source_links(notice.evidence) }}
     <p class="help">{{ notice.request|truncate(110) }} · {{ notice.due_at|watch_time }}</p>
     <div class="watch-controls">
+      {% if notice.resumed_task_id %}<a href="{{ url_for('assignment', task_id=notice.resumed_task_id) }}">Open resumed assignment</a>{% endif %}
       <a href="{{ url_for('assignment', task_id=notice.task_id) }}">Open check</a>
       {% for target in notice.reassessment_targets %}
       <form action="{{ url_for('reassess_notice', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">

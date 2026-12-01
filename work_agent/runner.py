@@ -34,6 +34,16 @@ class NeedsUserInput(Exception):
         self.question = question
 
 
+class EvidenceWait(Exception):
+    """The original assignment can resume when a connected source supplies an answer."""
+
+    def __init__(self, question: str, source_tool: str, condition: str):
+        super().__init__(question)
+        self.question = question
+        self.source_tool = source_tool
+        self.condition = condition
+
+
 MAX_QUESTION_LENGTH = 1000
 
 
@@ -229,6 +239,17 @@ TOOLS = [
     ),
 ]
 
+def _evidence_wait_tool(source_names):
+    return _tool(
+        "wait_for_evidence",
+        "Pause and periodically recheck a connected source only when the user requested future follow-through. "
+        "Call directly and separately after checking the source for an answer already available.",
+        {"question": {"type": "string", "description": "What missing answer blocks this assignment?"},
+         "source_tool": {"type": "string", "enum": sorted(source_names)},
+         "condition": {"type": "string", "description": "Which exact records, scope and effective terms satisfy the request?"}},
+    )
+
+
 READ_SAVED_ARTIFACT = _tool(
     "read_saved_artifact",
     "Read numbered lines from the saved revision of an artifact for this follow-up. "
@@ -383,7 +404,7 @@ SEARCH_PDF_PAGES = _tool(
      "offset": {"type": "integer", "description": "Use 0 initially or a returned next_offset."}},
 )
 TOOL_NAMES = NOTE_TOOL_NAMES | {"stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
-                                "observe_watch_subject", "search_watch_findings"} | {
+                                "observe_watch_subject", "search_watch_findings", "wait_for_evidence"} | {
     tool["name"] for tool in (*TOOLS, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
                               OPEN_SAVED_WORK, FIND_EVIDENCE_USES, READ_METHOD, LIST_MORE_METHODS, STAGE_RECOVERY_METHOD,
                               LOCATE_PDF_PAGE, SEARCH_PDF_PAGES)
@@ -773,6 +794,7 @@ def run_assignment(
     change_tracker: evidence_changes.AssignmentEvidenceChanges | None = None,
     watch_context=None,
     watch_finding: dict | None = None,
+    evidence_answer: dict | None = None,
     search_watch_findings=None,
     stage_watch_assessment=None,
     observe_watch_subject=None,
@@ -820,6 +842,7 @@ def run_assignment(
             tools.append(OBSERVE_SUBJECT)
     if project_note_store is not None and stage_project_note is not None:
         tools.extend(NOTE_TOOLS)
+    if project_note_store is not None and (stage_project_note is not None or evidence_answer):
         tools.append(READ_CITED)
     if saved_artifacts:
         tools.append({**READ_SAVED_ARTIFACT, "allowed_callers": ["direct", "programmatic"]})
@@ -839,12 +862,42 @@ def run_assignment(
         tools.append(STAGE_RECOVERY_METHOD)
 
     connected_tools = connected_catalog.tools if connected_catalog is not None else []
+    if watch and watch.wait_source:
+        connected_tools = [tool for tool in connected_tools if tool["name"] == watch.wait_source]
+        tools.remove(WEB_SEARCH_TOOL)
     connected_names = {tool["name"] for tool in connected_tools}
     tools.extend(connected_tools)
+    wait_sources = connected_names if not watch and not watch_finding else set()
+    if wait_sources:
+        tools.append(_evidence_wait_tool(wait_sources))
     warnings = connected_catalog.warnings if connected_catalog is not None else []
     instructions = INSTRUCTIONS
     if watch:
         instructions += watch_assessment.INSTRUCTIONS
+    if wait_sources:
+        instructions += (
+            " If the user explicitly asked you to finish when evidence arrives from a connected source, "
+            "check that source now. If the necessary evidence is still missing, call wait_for_evidence "
+            "with the exact connected tool and the condition for resuming the original work. "
+            "An ordinary request with missing information does not authorize ongoing source checks."
+        )
+    if watch and watch.wait_source:
+        instructions += watch_assessment.EVIDENCE_WAIT_INSTRUCTIONS
+    historical_answer = evidence_answer and evidence_answer.get("historical")
+    if historical_answer:
+        instructions += (
+            " The evidence_answer comes from an earlier turn. Follow the user's current instruction. "
+            "You can reopen those receipts with read_cited_evidence if they are relevant to the updated work."
+        )
+    elif evidence_answer:
+        instructions += (
+            " An evidence wait resumed the original assignment. Treat evidence_answer as a lead, and use "
+            "read_cited_evidence on its exact receipt URLs. Independently verify the identifiers, values and scope "
+            "against the original question. Complete the original requested deliverables, citing the receipt "
+            "that supports the answer. For arithmetic with connected records use calculate. If the source "
+            "resolves only part of the request, keep any remaining condition explicit. Re-arm a wait only "
+            "when the original instruction asks for continued monitoring and a necessary answer is still missing."
+        )
     if watch_finding:
         instructions += (
             " The user selected a file for reassessment. Treat the attached watch finding as evidence. "
@@ -985,6 +1038,9 @@ def run_assignment(
         current_request["pdf_documents"] = {name: _pdf_summary(pages) for name, pages in pdf_layouts.items()}
     if watch:
         current_request["watch"] = watch_context
+    if evidence_answer:
+        current_request["evidence_answer"] = evidence_answer
+        record({"type": "evidence_answer", **evidence_answer})
     if watch_finding:
         current_request["watch_finding"] = watch_finding
         record({"type": "watch_finding", **watch_finding})
@@ -1016,13 +1072,15 @@ def run_assignment(
     lines_read: dict[str, set[int]] = {}
     fully_read: set[str] = set()
     source_lines = {}
-    disclosed_urls = memory_context.source_urls(project_memory or {})
+    answer_sources = set(evidence_answer["evidence"]) if evidence_answer else set()
+    disclosed_urls = memory_context.source_urls(project_memory or {}) | answer_sources
+    unread_answer_sources = set() if historical_answer else answer_sources
     if watch_finding:
         disclosed_urls.update(watch_finding["evidence"])
     if watch:
         disclosed_urls.update(watch.aliases)
     verified_artifact: str | None = None
-    prompted_watch_result = False
+    requested_verification = False
     failed_calls = {}
     for turn in range(MAX_WORKING_TURNS + 1):
         finalizing = turn == MAX_WORKING_TURNS
@@ -1083,12 +1141,15 @@ def run_assignment(
             answer = "\n".join(
                 part["text"] for part in final_content if part["type"] == "output_text"
             ).strip()
-            if answer and watch:
-                if prompted_watch_result or finalizing:
-                    raise AssignmentError("This check finished without a verified watch assessment.")
-                history.append({"type": "message", "role": "developer",
-                                "content": "Complete this watch with stage_watch_assessment. Report unavailable if fresh evidence is missing."})
-                prompted_watch_result = True
+            if answer and (watch or unread_answer_sources):
+                if requested_verification or finalizing:
+                    if watch:
+                        raise AssignmentError("This check finished without a verified watch assessment.")
+                    raise AssignmentError("The resumed assignment did not verify its source receipt.")
+                message = ("Complete this watch with stage_watch_assessment. Report unavailable if fresh evidence is missing."
+                           if watch else "Read every evidence_answer receipt with read_cited_evidence before finishing.")
+                history.append({"type": "message", "role": "developer", "content": message})
+                requested_verification = True
                 continue
             if answer:
                 return answer
@@ -1103,6 +1164,8 @@ def run_assignment(
         staged_now: set[str] = set()
 
         def stage_artifact(name: str, content: str) -> None:
+            if unread_answer_sources:
+                raise ValueError("Read every attached evidence_answer receipt before writing the result.")
             if watch_finding and name != watch_finding["target"]["name"]:
                 raise ValueError("Reassess only the saved file selected by the user.")
             if name == verified_artifact:
@@ -1138,6 +1201,22 @@ def run_assignment(
                         raise ValueError("Cite two distinct earlier failures from the same tool in this turn.")
                     return stage_repair_proposal(**fields)
                 except (KeyError, TypeError, ValueError) as exc:
+                    return {"error": str(exc)}
+            if unread_answer_sources and call.get("name") in {"wait_for_evidence", "request_user_input"}:
+                return {"error": "Verify every receipt that resumed this assignment before asking for more information."}
+            if call.get("name") == "wait_for_evidence":
+                try:
+                    fields = json.loads(call["arguments"])
+                    if ((call.get("caller") or {}).get("type") == "program" or not isinstance(fields, dict)
+                            or fields.keys() != {"source_tool", "question", "condition"}):
+                        raise ValueError("Call directly with a source_tool, question and condition.")
+                    if not isinstance(fields["source_tool"], str) or fields["source_tool"] not in wait_sources:
+                        raise ValueError("Choose an available connected source tool for this assignment.")
+                    if any(not isinstance(fields[k], str) or not 1 <= len(fields[k].strip()) <= MAX_QUESTION_LENGTH
+                           or "\x00" in fields[k] for k in ("question", "condition")):
+                        raise ValueError("Give a question and condition of 1 to 1,000 characters each.")
+                    return {k: v.strip() for k, v in fields.items()}
+                except (ValueError, TypeError, KeyError) as exc:
                     return {"error": str(exc)}
             if watch and call.get("name") == "search_watch_findings" and search_watch_findings:
                 try:
@@ -1184,7 +1263,8 @@ def run_assignment(
         completed_reads = set()
         new_source_lines = {}
         new_urls = set()
-        mixed_question = len(calls) > 1 and any(call.get("name") == "request_user_input" for call in calls)
+        answer_reads = set()
+        mixed_question = len(calls) > 1 and any(call.get("name") in {"request_user_input", "wait_for_evidence"} for call in calls)
         for call in calls:
             if not call.get("call_id"):
                 raise AssignmentError("The model returned a tool call without an ID.")
@@ -1203,7 +1283,7 @@ def run_assignment(
                 source_ref = None
                 if mixed_question:
                     result = {"error_kind": "undispatched",
-                              "error": "No function in this batch ran. Call request_user_input separately."}
+                              "error": "No function in this batch ran. Issue the pause request separately."}
                 elif is_connected:
                     if time.monotonic() >= deadline:
                         raise AssignmentError("The assignment reached its time limit.")
@@ -1234,6 +1314,10 @@ def run_assignment(
             if (stage_repair_proposal is not None and tool_label != "unknown" and not is_connected
                     and repair_proposals.eligible_failure(tool_label, result)):
                 failed_calls[call["call_id"]] = tool_label
+            if tool_label == "wait_for_evidence" and "source_tool" in result:
+                raise EvidenceWait(**result)
+            if name == "read_cited_evidence" and "data" in result:
+                answer_reads.add(result["source_url"])
             if tool_label == "request_user_input" and "question" in result:
                 raise NeedsUserInput(result["question"])
             if watch:
@@ -1273,6 +1357,7 @@ def run_assignment(
             else:
                 progress(f"Running tool {tool_label}.")
         # The model cannot see receipts from this batch until the next invocation.
+        unread_answer_sources.difference_update(answer_reads)
         fully_read.update(completed_reads)
         cited_evidence.merge_lines(source_lines, new_source_lines)
         disclosed_urls.update(new_urls)
