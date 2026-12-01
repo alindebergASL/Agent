@@ -42,6 +42,8 @@ class PurchasingModel:
             actions = self.finish(task["evidence_answer"], results)
         elif "feed" not in results:
             actions = [call("feed", TOOL, cursor=0)]
+            if "watch" not in task:
+                actions.append(call("outputs", "declare_deliverables", names=["recommendation.md"]))
         elif "watch" in task:
             wait = task["watch"]["evidence_wait"]
             if (wait["source_tool"], wait["condition"]) != (TOOL, CONDITION):
@@ -140,6 +142,7 @@ class EvidenceWaitWorkflowTests(unittest.TestCase):
             self.assertIn("A-10", client.get(wrong["evidence"][0]).text)
             history = client.get(task + "/history").json()
             self.assertEqual((history["status"], len(history["turns"])), ("waiting", 1))
+            self.assertEqual(history["deliveries"], [{"name": "recommendation.md", "saved": False}])
             self.assertEqual(client.get(artifact).status_code, 404)
 
         with feed.open("ab") as file:
@@ -154,6 +157,7 @@ class EvidenceWaitWorkflowTests(unittest.TestCase):
                     break
                 time.sleep(.025)
             self.assertEqual(history["status"], "completed", history)
+            self.assertEqual(history["deliveries"], [{"name": "recommendation.md", "saved": True}])
             self.assertEqual(len(history["turns"]), 2)
             receipt = tool_outputs(history["turns"][-1]["steps"])["receipt"]
             citation, = match["evidence"]

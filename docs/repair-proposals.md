@@ -33,10 +33,10 @@ On the same isolated Compose project, run the controlled regressions:
 ```bash
 docker compose run --rm --no-deps app python -m unittest -v \
   tests.test_line_range_workflow.LineRangeWorkflowTests.test_limit_finalizes_delivery_with_both_original_citations \
-  tests.test_line_range_workflow.LineRangeWorkflowTests.test_limit_reports_unstaged_requested_file_and_publishes_the_note
+  tests.test_line_range_workflow.LineRangeWorkflowTests.test_restart_finishes_outstanding_csv_and_preserves_edited_note
 ```
 
-The scripted provider replays the 43-crate assignment with the note staged on turn 15 and the optional repair proposal on turn 16. The 17th response confirms the saved note, whose two original line links reopen after an app restart. The second case also asks for `receiving.csv`. The final response says that file remains unfinished and the completed note still publishes.
+The scripted provider replays the 43-crate assignment with the note staged on turn 15 and the optional repair proposal on turn 16. The 17th response confirms the saved note, whose two original line links reopen after an app restart. The second case also asks for `receiving.csv`. After the first run, the dashboard links the saved note and shows the CSV as outstanding. The test edits the note, restarts the app on the same database, and checks that the recovery turn delivers the CSV while preserving both note revisions. A further restart checks for duplicate work.
 
 For a live check in Chromium, change only `Approved: 25 crates.` to `Approved: 26 crates.` in the generated upload and submit the same ordinary delivery-note prompt in a fresh assignment. Expect 43 crates and links to both source lines. Check the run history for the final tool-disabled response if the model uses all 16 working turns. The scripted regressions exercise that boundary on every run.
 

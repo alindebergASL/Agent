@@ -12,6 +12,7 @@ from urllib.parse import quote
 from openai import APIError, OpenAI
 
 from .methods import method_page
+from .delivery_requests import explicit_outputs
 from .calculation_evidence import CONDITION_PROPERTIES, INPUT_PROPERTIES, calculate_with_evidence, range_values
 from . import cited_evidence, evidence_changes, memory_context, note_tools
 from . import repair_proposals, watch_assessment
@@ -165,6 +166,25 @@ def _tool(name, description, properties):
     }
 
 
+ARTIFACT_FIELDS = {
+    "name": {"type": "string", "description": "A filename ending in .csv or .md."},
+    "content": {"type": "string", "description": "Complete UTF-8 file contents."},
+}
+DELIVERABLE_NAMES = {
+    "type": "array", "items": {"type": "string"},
+    "description": "Every CSV or Markdown output the user requested for this task. Use their filenames "
+                   "when specified, otherwise choose descriptive filenames. Exclude inputs and inline answers.",
+}
+DECLARE_DELIVERABLES = _tool(
+    "declare_deliverables", "Record the files owed to the user so later turns can finish the work.",
+    {"names": DELIVERABLE_NAMES},
+)
+FIRST_ARTIFACT_WRITE = _tool(
+    "write_artifact", "Stage a file and record the full set of requested output files.",
+    {**ARTIFACT_FIELDS, "requested_files": DELIVERABLE_NAMES},
+)
+
+
 TOOLS = [
     _tool(
         "read_file",
@@ -221,10 +241,7 @@ TOOLS = [
     _tool(
         "write_artifact",
         "Stage a CSV or Markdown file for publication when the assignment completes.",
-        {
-            "name": {"type": "string", "description": "A filename ending in .csv or .md."},
-            "content": {"type": "string", "description": "Complete UTF-8 file contents."},
-        },
+        ARTIFACT_FIELDS,
     ),
     _tool(
         "request_user_input",
@@ -404,7 +421,8 @@ SEARCH_PDF_PAGES = _tool(
      "offset": {"type": "integer", "description": "Use 0 initially or a returned next_offset."}},
 )
 TOOL_NAMES = NOTE_TOOL_NAMES | {"stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
-                                "observe_watch_subject", "search_watch_findings", "wait_for_evidence"} | {
+                                "observe_watch_subject", "search_watch_findings", "wait_for_evidence",
+                                "declare_deliverables"} | {
     tool["name"] for tool in (*TOOLS, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
                               OPEN_SAVED_WORK, FIND_EVIDENCE_USES, READ_METHOD, LIST_MORE_METHODS, STAGE_RECOVERY_METHOD,
                               LOCATE_PDF_PAGE, SEARCH_PDF_PAGES)
@@ -664,6 +682,7 @@ def _dispatch(
     open_candidate: Callable[[int], dict],
     connected_read: Callable[[str, dict], dict] | None = None,
     *,
+    declare_files: Callable[[list[str]], dict] | None = None,
     evidence_uses: Callable[..., dict] | None = None,
     list_methods_page: Callable[[int], dict] | None = None,
     source_lines=None, change_tracker=None, read_cited=None, pdf_layouts=None, access_pdf=None, read_range=None,
@@ -682,6 +701,8 @@ def _dispatch(
     if (call.get("caller") or {}).get("type") == "program" and name not in PROGRAM_TOOLS:
         return {"error_kind": "invalid_arguments", "error": "Call this tool directly outside the hosted program."}
     try:
+        if name == "declare_deliverables" and declare_files and arguments.keys() == {"names"}:
+            return declare_files(arguments["names"])
         if name == "request_user_input" and arguments.keys() == {"question"}:
             question = arguments["question"]
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= MAX_QUESTION_LENGTH:
@@ -742,7 +763,8 @@ def _dispatch(
             {"expression", "inputs"}, {"expression", "inputs", "conditions"},
         ):
             return calculate_with_evidence(**arguments, receipts=source_lines or {}, calculate=_calculate)
-        if name == "write_artifact" and arguments.keys() == {"name", "content"}:
+        if name == "write_artifact" and (arguments.keys() == {"name", "content"} or (
+                declare_files and arguments.keys() == {"name", "content", "requested_files"})):
             filename, content = arguments["name"], arguments["content"]
             if not isinstance(filename, str) or not isinstance(content, str):
                 raise InvalidToolArguments("Artifact name and content must be text.")
@@ -751,6 +773,11 @@ def _dispatch(
                     "Read every line of the saved revision directly with read_saved_artifact, "
                     "then replace it in a later model turn."
                 )
+            if "requested_files" in arguments:
+                names = arguments["requested_files"]
+                if not isinstance(names, list) or filename not in names:
+                    raise InvalidToolArguments("Include the file being staged in requested_files.")
+                declare_files(names)
             stage(filename, content)
             return {
                 "staged": filename,
@@ -795,6 +822,9 @@ def run_assignment(
     watch_context=None,
     watch_finding: dict | None = None,
     evidence_answer: dict | None = None,
+    expect_files: Callable[[list[str]], dict] | None = None,
+    delivery_recovery: dict | None = None,
+    new_user_request: bool = True,
     search_watch_findings=None,
     stage_watch_assessment=None,
     observe_watch_subject=None,
@@ -834,6 +864,23 @@ def run_assignment(
     if pdf_layouts or any(ref.get("pdf_pages") for ref in references.values()):
         offer_pdf_tools()
     watch = watch_assessment.WatchAssessment(watch_context, task_id) if watch_context is not None else None
+    can_declare_files = expect_files is not None and not (watch or watch_finding or delivery_recovery)
+    declared = False
+
+    def declare_files(names):
+        nonlocal declared
+        result = expect_files(names)
+        declared = True
+        return result
+
+    if can_declare_files:
+        if new_user_request:
+            named = explicit_outputs(request, uploads)
+            if named:
+                # A model can omit an explicitly named output from its own declaration.
+                # Keep its first write schema intact so it can identify further outputs.
+                expect_files(named)
+        tools.append(DECLARE_DELIVERABLES)
     if watch:
         tools.append(STAGE_WATCH)
         if search_watch_findings:
@@ -872,6 +919,21 @@ def run_assignment(
         tools.append(_evidence_wait_tool(wait_sources))
     warnings = connected_catalog.warnings if connected_catalog is not None else []
     instructions = INSTRUCTIONS
+    if can_declare_files:
+        instructions += (
+            " For assignments that request files, call declare_deliverables directly with all requested "
+            "output filenames when you identify them. You may include it alongside independent reads. "
+            "If you write before declaring, include that same complete list in the first write_artifact. "
+            "Choose stable filenames and stage each requested file before finishing. Text-only answers "
+            "do not require a declaration."
+        )
+    if delivery_recovery:
+        instructions += (
+            " Finish the outstanding files listed in delivery_recovery on the original assignment. "
+            "The saved files have already been delivered and may contain user edits. Read their current "
+            "versions and the original sources as needed. Write only outstanding files. If one genuinely "
+            "requires missing information, use the available input or authorized evidence wait."
+        )
     if watch:
         instructions += watch_assessment.INSTRUCTIONS
     if wait_sources:
@@ -1034,6 +1096,8 @@ def run_assignment(
         return _reference_summary(remember_reference(*candidates[candidate_id - 1]))
 
     current_request = {"request": request, "uploaded_files": list(uploads)}
+    if delivery_recovery:
+        current_request["delivery_recovery"] = delivery_recovery
     if pdf_layouts:
         current_request["pdf_documents"] = {name: _pdf_summary(pages) for name, pages in pdf_layouts.items()}
     if watch:
@@ -1091,6 +1155,8 @@ def run_assignment(
         progress("Waiting for the model.")
         delivered = len(history)
         offered_tools = tools + [STAGE_EVIDENCE_CHANGE] if change_tracker and change_tracker.has_two_lines else tools
+        if can_declare_files and not declared:
+            offered_tools = [FIRST_ARTIFACT_WRITE if t.get("name") == "write_artifact" else t for t in offered_tools]
         failure_counts = Counter(failed_calls.values())
         repair_evidence = {cid: name for cid, name in failed_calls.items() if failure_counts[name] >= 2}
         if repair_evidence:
@@ -1252,6 +1318,7 @@ def run_assignment(
                 call, uploads, stage_artifact, saved_artifacts, read_saved_artifact, fully_read,
                 read_indexed_method, stage_recovery_method if stage_method is not None else None,
                 read_prior_page, find_candidates, open_candidate, connected_read,
+                declare_files=declare_files if can_declare_files else None,
                 evidence_uses=evidence_uses, list_methods_page=list_methods_page, source_lines=source_lines, change_tracker=change_tracker,
                 read_cited=read_cited if project_note_store is not None else None,
                 pdf_layouts=pdf_layouts, access_pdf=access_pdf, read_range=read_range,

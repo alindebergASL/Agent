@@ -8,13 +8,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
+from .delivery_requests import ARTIFACT_NAME
 from . import memory_context, project_notes
-from . import evidence_changes, evidence_links, evidence_waits, repair_proposals
+from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
 from .scheduling import latest_occurrence, next_occurrence, parse_schedule_time, scheduled_request
 
 
-ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(csv|md)")
 MAX_ARTIFACT_BYTES = 1024 * 1024
 MAX_FILES = 8
 MAX_SCHEDULE_REQUEST_CHARS = 8_000
@@ -195,6 +195,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             if version < SCHEMA_VERSION:
                 self._upgrade_turn_schema(connection)
             schema = SCHEMA + project_notes.SCHEMA + evidence_changes.SCHEMA + watches.SCHEMA + evidence_waits.SCHEMA + repair_proposals.SCHEMA
+            schema += deliveries.SCHEMA
             for statement in schema.split(";"):
                 if statement.strip():
                     connection.execute(statement)
@@ -254,6 +255,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             self._initialize_saved_work_search(connection)
             passages.initialize(connection)
             passages.refresh(connection, self._upload_bytes)
+            interrupted_deliveries = connection.execute("""SELECT t.id,t.task_id,t.request FROM turns t
+                JOIN delivery_recoveries r ON r.turn_id=t.id WHERE t.status='running' AND r.restart_attempt=0""").fetchall()
             connection.execute(
                 "UPDATE turns SET status = 'interrupted', error = ? WHERE status = 'running'",
                 (INTERRUPTED,),
@@ -270,6 +273,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 connection.execute(
                     f"DELETE FROM {table} WHERE turn_id IN (SELECT id FROM turns WHERE status = 'interrupted')"
                 )
+            for turn in interrupted_deliveries:
+                retry = self._queue_turn(connection, turn["task_id"], turn["request"], "continuation")
+                connection.execute("UPDATE delivery_recoveries SET restart_attempt=1 WHERE turn_id=?", (retry,))
             if version < SCHEMA_VERSION:
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Assignment database migration found a broken reference.")
@@ -694,8 +700,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
 
     def list_tasks(self) -> list[dict]:
         with self._connection() as connection:
+            connection.execute("BEGIN")
+            manifest = deliveries.dashboard(connection)
             rows = connection.execute("SELECT * FROM tasks ORDER BY rowid DESC")
-            return [dict(row) for row in rows]
+            return [{**dict(row), "deliveries": manifest.get(row["id"], [])} for row in rows]
 
     def get_task(self, task_id: str) -> dict | None:
         with self._connection() as connection:
@@ -709,6 +717,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             task["uploads"] = [upload["name"] for upload in self._uploads(connection, task_id)]
             task["turns"] = self._turns(connection, task_id)
             latest = task["turns"][-1]
+            task["deliveries"] = deliveries.files(connection, latest["id"])
             task["evidence_wait"] = evidence_waits.for_turn(connection, latest["id"])
             task["can_retry_evidence_answer"] = evidence_waits.can_retry(connection, task_id, latest)
             task["events"] = [
@@ -818,13 +827,16 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
 
     def _queue_turn(
         self, connection: sqlite3.Connection, task_id: str, request: str,
-        kind: str, sources=(),
+        kind: str, sources=(), *, delivery_recovery=False,
     ) -> int:
+        previous = self._latest_turn(connection, task_id) if kind in ("answer", "continuation") else None
         turn_id = connection.execute(
             "INSERT INTO turns (task_id, request, status, kind) VALUES (?, ?, 'queued', ?) RETURNING id",
             (task_id, request, kind),
         ).fetchone()["id"]
         self._add_uploads(connection, task_id, turn_id, sources)
+        if previous is not None:
+            deliveries.inherit(connection, previous["id"], turn_id, delivery_recovery)
         connection.execute(
             "UPDATE tasks SET status = 'queued', response = NULL, error = NULL WHERE id = ?", (task_id,)
         )
@@ -968,6 +980,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 "prior_messages": messages,
                 "watch": watches.context(connection, task_id),
                 "evidence_answer": evidence_answer,
+                "delivery_recovery": deliveries.recovery_context(connection, active["id"]),
                 "watch_finding": watches.reassessment_context(connection, request_turn_id),
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
                 "artifacts": {
@@ -1111,11 +1124,28 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             raise ValueError("An artifact cannot exceed 1 MiB.")
         return data
 
+    def expect_files(self, task_id: str, names: list[str], *, turn_id: int) -> dict:
+        if not isinstance(names, list) or not names or any(
+            not isinstance(name, str) or not ARTIFACT_NAME.fullmatch(name) for name in names
+        ):
+            raise ValueError("Declare one or more output filenames ending in .md or .csv.")
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            active = self._running_turn(connection, task_id, turn_id)
+            if deliveries.is_recovery(connection, active):
+                raise ValueError("Finish the outstanding files already declared for this assignment.")
+            if connection.execute("SELECT 1 FROM watch_checks WHERE task_id=?", (task_id,)).fetchone():
+                raise ValueError("A watch check cannot declare file deliverables.")
+            connection.executemany("INSERT OR IGNORE INTO delivery_files(turn_id,name) VALUES(?,?)",
+                                   ((active, name) for name in names))
+            return {"expected_files": [entry["name"] for entry in deliveries.files(connection, active)]}
+
     def stage(self, task_id: str, name: str, content: str, *, turn_id: int | None = None) -> None:
         data = self._artifact_bytes(name, content)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
+            deliveries.validate_writes(connection, active, [name])
             connection.execute(
                 """
                 INSERT INTO staged_artifacts (turn_id, name, content) VALUES (?, ?, ?)
@@ -1236,6 +1266,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 steps.append(step)
             return {
                 **dict(task),
+                "deliveries": deliveries.files(connection, turns[-1]["id"]),
                 "uploads": [entry["name"] for entry in self._uploads(connection, task_id)],
                 "steps": steps,
                 "turns": turns,
@@ -1265,6 +1296,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 """,
                 (task_id, active),
             ).fetchall()
+            try:
+                deliveries.validate_writes(connection, active, (draft["name"] for draft in drafts))
+            except ValueError as exc:
+                raise RevisionConflict(str(exc)) from exc
             for draft in drafts:
                 if draft["expected"] != draft["current"]:
                     raise RevisionConflict(
@@ -1298,6 +1333,17 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             connection.execute(
                 "UPDATE turns SET status = 'completed', response = ? WHERE id = ?", (response, active)
             )
+            outstanding = deliveries.record_publication(connection, task_id, active)
+            if outstanding:
+                if deliveries.is_recovery(connection, active) and not drafts:
+                    reason = "The recovery produced no outstanding files. Still needed: " + ", ".join(outstanding)
+                    connection.execute("UPDATE turns SET status='interrupted',error=? WHERE id=?", (reason, active))
+                    connection.execute("UPDATE tasks SET status='interrupted',error=?,response=? WHERE id=?",
+                                       (reason, response, task_id))
+                else:
+                    request = self._latest_turn(connection, task_id)["request"]
+                    self._queue_turn(connection, task_id, request, "continuation", delivery_recovery=True)
+                return
             connection.execute(
                 "UPDATE tasks SET status = 'completed', response = ? WHERE id = ?", (response, task_id)
             )
@@ -1310,8 +1356,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             except InactiveTurn:
                 return
             self._discard_drafts(connection, active)
-            connection.execute("UPDATE turns SET status = 'failed', error = ? WHERE id = ?", (message, active))
-            connection.execute("UPDATE tasks SET status = 'failed', error = ? WHERE id = ?", (message, task_id))
+            # Recovery errors keep the outstanding manifest available to Continue.
+            status = "interrupted" if deliveries.is_recovery(connection, active) else "failed"
+            connection.execute("UPDATE turns SET status=?, error=? WHERE id=?", (status, message, active))
+            connection.execute("UPDATE tasks SET status=?, error=? WHERE id=?", (status, message, task_id))
 
     def artifact_revision(self, task_id: str, name: str, revision: int | None = None) -> dict | None:
         if not ARTIFACT_NAME.fullmatch(name):

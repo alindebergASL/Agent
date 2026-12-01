@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "deliveries.html" import file_status with context %}
 {% from "watch_evidence.html" import source_links %}
 {% block body %}
 {% if watch_attention %}
@@ -66,7 +67,8 @@
   <h2>Assignments</h2>
   <ul class="entries">
     {% for task in tasks %}
-    <li><a href="{{ url_for('assignment', task_id=task.id) }}">{{ task.request | truncate(100) }}</a>
+    <li><div><a href="{{ url_for('assignment', task_id=task.id) }}">{{ task.request | truncate(100) }}</a>
+      {% if task.deliveries %}{{ file_status(task.id, task.deliveries) }}{% endif %}</div>
       <span class="status" data-state="{{ task.status }}">{{ task.status | capitalize }}</span>
     </li>
     {% endfor %}

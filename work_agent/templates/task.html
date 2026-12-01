@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "deliveries.html" import file_status with context %}
 {% block title %}Assignment · Work Agent{% endblock %}
 {% block head %}
 {% if (task.status in ("queued", "running") or task.evidence_wait) and not form_error and not control_error %}
@@ -62,11 +63,18 @@
     {% endfor %}
   </ul>
   {% endif %}
-  {% if task.artifacts %}
+  {% if task.deliveries %}
+  <h2>Requested files</h2>
+  {{ file_status(task.id, task.deliveries) }}
+  {% endif %}
+  {% set delivered_names = task.deliveries | default([]) | selectattr("saved") | map(attribute="name") | list %}
+  {% set pending_names = task.deliveries | default([]) | rejectattr("saved") | map(attribute="name") | list %}
+  {% set other_artifacts = task.artifacts | reject("in", delivered_names) | list %}
+  {% if other_artifacts %}
   <h2>Saved files</h2>
   <ul class="entries">
-    {% for name in task.artifacts %}
-    <li><a href="{{ url_for('artifact', task_id=task.id, name=name) }}">{{ name }}</a></li>
+    {% for name in other_artifacts %}
+    <li><a href="{{ url_for('artifact', task_id=task.id, name=name) }}">{{ name }}</a>{% if name in pending_names %}<span>Previous revision</span>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}

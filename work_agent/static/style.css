@@ -39,6 +39,9 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .turn h3 { font-size: 1.05rem; margin-bottom: .35rem; overflow-wrap: anywhere; }
 .entries { list-style: none; padding: 0; margin: 0; }
 .entries li { border-top: 1px solid var(--line); padding: .5rem 0; overflow-wrap: anywhere; }
+.delivery-status { margin: .3rem 0; }
+.delivery-status > div { display: flex; flex-wrap: wrap; gap: .2rem .7rem; align-items: baseline; }
+.delivery-status dd { margin: 0; color: var(--soft); font-size: .9rem; }
 .status { background: #e7edf4; color: #30465c; padding: .15rem .55rem; border-radius: .35rem; font-size: .85rem; }
 .status[data-state=completed] { background: #e4efe4; color: #2e5137; }
 .status[data-state=failed], .status[data-state=interrupted] { background: #f9eadf; color: #743c25; }

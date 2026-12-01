@@ -1,18 +1,21 @@
 """HTTP acceptance and reproducible two-record input for bounded source reads."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import re
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 
 from fastapi.testclient import TestClient
 
 from tests.quote_fixture import answer, call, tool_outputs
 from tests.test_connected_workflow import Links
+from work_agent.storage import Store
 from work_agent.web import create_app
 
 
@@ -78,6 +81,9 @@ class TurnLimitDeliveryModel:
         if turn in (1, 3):
             line = 1 if turn == 1 else 2
             output = [call(f"whole-{line}", "read_file", file_id="records.txt", start_line=line, line_count=1)]
+            if turn == 1:
+                # The first turn overlooks the explicitly requested CSV both here and in its final answer.
+                output.insert(0, call("deliverables", "declare_deliverables", names=["delivery-note.md"]))
         elif turn == 2:
             output = [call("initial-range", "read_line_range", source={"upload": "records.txt"},
                            line_number=1, start_char=0, char_count=4000)]
@@ -116,13 +122,38 @@ class TurnLimitDeliveryModel:
             self.final_instructions = instructions
             assert receipts["proposal"]["staged_repair_proposal"]
             assert any(item["type"] == "program_output" for item in history)
-            request = json.loads(history[0]["content"])["request"]
-            staged = {result["staged"] for result in receipts.values() if "staged" in result}
             total = receipts["total"]["result"]
             response = f"Finished {receipts['note']['staged']} with {total} crates."
-            if "receiving.csv" in request and "receiving.csv" not in staged:
-                response += " The requested receiving.csv is unfinished."
             output = [answer(response)]
+        return {"status": "completed", "output": output}
+
+
+class CSVRecoveryModel:
+    """Build the remaining CSV from the saved, source-linked delivery note."""
+
+    def respond(self, history, tools, instructions, **kwargs):
+        message = next(item for item in reversed(history) if item.get("role") == "user")
+        recovery = json.loads(message["content"])["delivery_recovery"]
+        assert recovery["outstanding"] == ["receiving.csv"]
+        assert recovery["saved"] == ["delivery-note.md"]
+        results = tool_outputs(history)
+        if "read-note" not in results:
+            output = [call("read-note", "read_saved_artifact", name="delivery-note.md", start_line=1, line_count=50)]
+        elif "csv" not in results:
+            note = results["read-note"]
+            assert note["revision"] == 2
+            text = "\n".join(line["text"] for line in note["lines"])
+            records = re.findall(r"\[Record (\d+)\]\(([^)]+)\): (\d+) crates", text)
+            assert len(records) == 2
+            rows = ["record,approved,source"]
+            rows.extend(f"{number},{value},{source}" for number, source, value in records)
+            rows.append(f"total,{sum(int(value) for _, _, value in records)},")
+            output = [call("rewrite", "write_artifact", name="delivery-note.md", content="Replace the note."),
+                      call("csv", "write_artifact", name="receiving.csv", content="\n".join(rows) + "\n")]
+        else:
+            assert "error" in results["rewrite"]
+            assert results["csv"]["staged"] == "receiving.csv"
+            output = [answer("Saved the remaining CSV.")]
         return {"status": "completed", "output": output}
 
 
@@ -174,11 +205,25 @@ class LineRangeWorkflowTests(unittest.TestCase):
                 self.assertEqual(source.status_code, 200)
                 self.assertRegex(source.text, rf'<li id="{target.fragment}">[^\n]*<code>{re.escape(lines[number-1])}</code>')
 
-    def run_at_turn_limit(self, request):
+    @contextmanager
+    def first_run_at_turn_limit(self, request):
+        # Allow the real worker to finish the first turn, then shut down before
+        # it claims another. Restart uses the normal, unpatched queue.
+        original_claim = Store.claim
+        claimed = False
+
+        def claim_first(store):
+            nonlocal claimed
+            if claimed:
+                return None
+            task = original_claim(store)
+            claimed = task is not None
+            return task
+
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         model = TurnLimitDeliveryModel()
         raw = records_bytes().replace(b"Approved: 25 crates.", b"Approved: 26 crates.")
-        with TestClient(create_app(root, model)) as client:
+        with patch.object(Store, "claim", claim_first), TestClient(create_app(root, model)) as client:
             sent = client.post("/tasks", data={"request": request},
                                files={"files": ("records.txt", raw, "text/plain")}, follow_redirects=False)
             self.assertEqual(sent.status_code, 303, sent.text)
@@ -186,24 +231,25 @@ class LineRangeWorkflowTests(unittest.TestCase):
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 history = client.get(assignment + "/history").json()
-                if history["status"] in ("completed", "failed"):
+                if history["turns"][0]["status"] in ("completed", "failed"):
                     break
                 time.sleep(.025)
-            self.assertEqual(history["status"], "completed", history.get("error"))
-            self.assertEqual(len(history["turns"]), 1)
-        self.assertEqual(len(model.budgets), 17)
-        self.assertTrue(all(budget > 0 for budget in model.budgets[:16]))
-        self.assertEqual(model.budgets[-1], 0)
-        self.assertIn("recorded tool results", model.final_instructions)
-        self.assertIn("remain unfinished", model.final_instructions)
-        responses = [step["response"] for step in history["steps"] if step["type"] == "response"]
-        self.assertEqual(len(responses), 17)
-        self.assertEqual(responses[14]["output"][0]["name"], "write_artifact")
-        self.assertEqual(responses[15]["output"][0]["name"], "stage_repair_proposal")
-        return root, assignment, history, raw
+            self.assertEqual(history["turns"][0]["status"], "completed", history.get("error"))
+            self.assertEqual(len(model.budgets), 17)
+            self.assertTrue(all(budget > 0 for budget in model.budgets[:16]))
+            self.assertEqual(model.budgets[-1], 0)
+            self.assertIn("recorded tool results", model.final_instructions)
+            self.assertIn("remain unfinished", model.final_instructions)
+            responses = [step["response"] for step in history["steps"] if step["type"] == "response"]
+            self.assertEqual(len(responses), 17)
+            self.assertEqual(responses[14]["output"][0]["name"], "write_artifact")
+            self.assertEqual(responses[15]["output"][0]["name"], "stage_repair_proposal")
+            yield client, root, assignment, history, raw
 
     def test_limit_finalizes_delivery_with_both_original_citations(self):
-        root, assignment, history, raw = self.run_at_turn_limit(REQUEST)
+        with self.first_run_at_turn_limit(REQUEST) as (_, root, assignment, history, raw):
+            self.assertEqual(history["status"], "completed")
+            self.assertEqual(len(history["turns"]), 1)
         receipts = tool_outputs(history["steps"])
         self.assertEqual(receipts["total"]["result"], "43")
         self.assertTrue(receipts["proposal"]["staged_repair_proposal"])
@@ -229,14 +275,65 @@ class LineRangeWorkflowTests(unittest.TestCase):
             self.assertIn("Whole-line reads rejected both long delivery records.", proposal.text)
             self.assertIn(assignment + "/history", proposal.text)
 
-    def test_limit_reports_unstaged_requested_file_and_publishes_the_note(self):
-        root, assignment, _, _ = self.run_at_turn_limit(REQUEST + " Also save receiving.csv.")
-        with TestClient(create_app(root)) as client:
-            page = client.get(assignment)
-            self.assertIn("Finished delivery-note.md with 43 crates.", page.text)
-            self.assertIn("The requested receiving.csv is unfinished.", page.text)
-            self.assertEqual(client.get(assignment + "/artifacts/delivery-note.md").status_code, 200)
-            self.assertEqual(client.get(assignment + "/artifacts/receiving.csv").status_code, 404)
+    def test_restart_finishes_outstanding_csv_and_preserves_edited_note(self):
+        with self.first_run_at_turn_limit(REQUEST + " Also save receiving.csv.") as first:
+            client, root, assignment, history, _ = first
+            first_turn = history["turns"][0]
+            first_response = next(step["response"] for step in first_turn["steps"] if step["type"] == "response")
+            declaration = next(call for call in first_response["output"] if call.get("name") == "declare_deliverables")
+            self.assertEqual(json.loads(declaration["arguments"])["names"], ["delivery-note.md"])
+            self.assertNotIn("receiving.csv", first_turn["response"])
+            self.assertEqual(history["status"], "queued")
+            report = assignment + "/artifacts/delivery-note.md"
+            csv_path = assignment + "/artifacts/receiving.csv"
+            self.assertEqual(client.get(csv_path).status_code, 404)
+            dashboard = " ".join(re.sub(r"<[^>]+>", " ", client.get("/").text).split())
+            for name, label in (("delivery-note.md", "Saved"), ("receiving.csv", "Outstanding")):
+                self.assertRegex(dashboard, rf"({re.escape(name)}.{{0,8}}{label}|{label}.{{0,8}}{re.escape(name)})")
+            original = client.get(report + "?download=1").content
+            self.assertIn(b"Approved total: 43 crates.", original)
+            edited = original + b"\nAndrew's edit: call the dock before delivery.\n"
+            saved = client.post(report, data={"content": edited.decode(), "expected_revision": "1"},
+                                follow_redirects=False)
+            self.assertEqual(saved.status_code, 303, saved.text)
+            self.assertEqual(client.get(report + "?download=1").content, edited)
+            receipts = tool_outputs(history["turns"][0]["steps"])
+            citations = [receipts[f"range-{number}-4"]["evidence_url"] for number in (1, 2)]
+
+        csv_bytes = (f"record,approved,source\n1,17,{citations[0]}\n2,26,{citations[1]}\ntotal,43,\n").encode()
+        with TestClient(create_app(root, CSVRecoveryModel())) as client:
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                history = client.get(assignment + "/history").json()
+                if history["status"] not in ("queued", "running"):
+                    break
+                time.sleep(.025)
+            self.assertEqual(history["status"], "completed", history.get("error"))
+            self.assertEqual(len(history["turns"]), 2)
+            results = tool_outputs(history["turns"][-1]["steps"])
+            self.assertIn("error", results["rewrite"])
+            self.assertEqual(client.get(report + "?download=1").content, edited)
+            self.assertEqual(client.get(csv_path + "?download=1").content, csv_bytes)
+            self.assertEqual(client.get(report).status_code, 200)
+            self.assertEqual(client.get(csv_path).status_code, 200)
+            self.assertEqual(history["deliveries"], [
+                {"name": "delivery-note.md", "saved": True},
+                {"name": "receiving.csv", "saved": True},
+            ])
+            dashboard = client.get("/").text
+            self.assertNotIn("Outstanding", dashboard)
+            for path in (report, csv_path):
+                self.assertTrue(any(urlsplit(link).path == urlsplit(path).path for link in Links(dashboard).hrefs))
+
+        with TestClient(create_app(root, CSVRecoveryModel())) as client:
+            history = client.get(assignment + "/history").json()
+            self.assertEqual(history["status"], "completed")
+            self.assertEqual(len(history["turns"]), 2)
+            self.assertEqual(client.get(report + "?revision=1&download=1").content, original)
+            self.assertEqual(client.get(report + "?revision=2&download=1").content, edited)
+            self.assertEqual(client.get(report + "?revision=3").status_code, 404)
+            self.assertEqual(client.get(csv_path + "?revision=1&download=1").content, csv_bytes)
+            self.assertEqual(client.get(csv_path + "?revision=2").status_code, 404)
 
 
 if __name__ == "__main__":

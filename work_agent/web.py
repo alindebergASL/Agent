@@ -123,6 +123,9 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
                         watch_context=watch,
                         watch_finding=run.get("watch_finding"),
                         evidence_answer=run.get("evidence_answer"),
+                        expect_files=lambda names: store.expect_files(task_id, names, turn_id=turn_id),
+                        delivery_recovery=run.get("delivery_recovery"),
+                        new_user_request=run["kind"] in ("initial", "follow-up", "correction"),
                         search_watch_findings=(lambda query, offset: watch_history.search(store, task_id, query, offset))
                         if watch else None,
                         stage_watch_assessment=(

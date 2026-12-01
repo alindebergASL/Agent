@@ -129,6 +129,12 @@ Open the saved recommendation, choose **Edit Markdown**, and save your changes. 
 
 The agent reads the saved revisions that were current when its turn started. If you edit one of the files it is replacing before it finishes, the app keeps your edit and leaves that turn’s draft outputs unpublished. Submit a follow-up to retry against the saved revisions.
 
+### Finish outstanding files
+
+For assignments that produce files, the agent identifies the requested Markdown and CSV outputs. Direct instructions such as “Also save receiving.csv.” record that filename even if the model overlooks it. The dashboard and assignment page show **Saved** or **Outstanding** beside each recorded filename. A file becomes saved when its revision is published.
+
+If a turn finishes with files outstanding, the app publishes the work it has and queues another turn on the same assignment. That turn can read your edits and write only the outstanding files. Restarting the app with the same data volume resumes this work. If a recovery turn finishes without publishing any outstanding file, the assignment pauses and offers **Continue**. [Run the delivery-note and CSV restart test](docs/repair-proposals.md#verify-the-final-response-at-the-working-turn-limit).
+
 ### Answer a question from the agent
 
 When the agent needs a missing fact, source, or decision to finish, the assignment can show **Waiting for your input**. The worker is free to run other assignments. Reopen the same assignment after a restart and answer with text, supporting files, or both. The agent receives the original request, its question, your reply, and the available sources. The run history keeps the earlier tool calls. Only completed turns publish their draft files and methods.
@@ -147,7 +153,7 @@ Choose **Stop** to stop the current turn. You can send a fresh instruction on th
 
 Once “Waiting for the model” appears in the activity log, the worker has committed to that provider request, including any hosted searches it performs. If you stop or correct the turn at that point, the worker discards the result when it returns. The old turn can no longer run an application tool or publish a draft. The worker can then pick up the next queued turn.
 
-Closing the browser leaves the app working. If the app restarts during a turn, reopen the assignment and choose **Continue**. The app queues the interrupted request against the original uploads and the current saved revisions. The interrupted turn and its recorded steps stay in the history, and published artifacts remain available at their existing links.
+Closing the browser leaves the app working. If the app restarts during ordinary work, reopen the assignment and choose **Continue**. The app queues the interrupted request against the original uploads and the current saved revisions. Recovery of outstanding files resumes automatically. The interrupted turn and its recorded steps stay in the history, and published artifacts remain available at their existing links.
 
 ### Reuse a verified method
 
