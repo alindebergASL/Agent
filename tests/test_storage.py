@@ -118,6 +118,8 @@ class StorageTests(unittest.TestCase):
             """)
             connection.executescript(SCHEMA)
             connection.executescript("""
+                ALTER TABLE artifact_revisions DROP COLUMN original;
+                ALTER TABLE staged_artifacts DROP COLUMN original;
                 INSERT INTO tasks VALUES ('old', 'Make a report.', 'running', 'one', NULL, NULL);
                 INSERT INTO turns VALUES (7, 'old', 'Make a report.', 'completed', 'one', 'Saved.', NULL);
                 INSERT INTO turns VALUES (8, 'old', 'Add one row.', 'running', 'two', NULL, NULL);

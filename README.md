@@ -1,6 +1,6 @@
 # Work Agent
 
-Work Agent accepts a request and uploaded PDFs or text files, runs a background assignment, and saves the resulting CSV and Markdown files for you to reopen.
+Work Agent accepts a request and supporting files, runs a background assignment, and saves the results for you to reopen. The optional Python workbench can analyze selected files and produce downloadable Excel workbooks. [Start the workbench and try a reconciliation](docs/workbench.md).
 
 The app can batch independent file reads in an OpenAI-hosted program and still use direct calls for individual operations. Both paths use the same file reader. Calculations and artifact writes use direct calls. For public research, the hosted web tool can search and open source pages. Ask for a saved brief with links to the pages that support its claims.
 

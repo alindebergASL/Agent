@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .pdf_documents import MAX_PDF_BYTES, PdfError, is_pdf, render_page
-from . import office_documents
+from . import office_documents, workbench
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
 from .artifact_preview import is_upload_name, markdown_preview
@@ -46,7 +46,7 @@ ScheduleId = Annotated[int, RoutePath(ge=1, le=MAX_RECORD_NUMBER)]
 logger = logging.getLogger(__name__)
 
 
-def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
+def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, workbench_enabled=False):
     while not stop.is_set():
         wake.clear()
         try:
@@ -74,6 +74,13 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
             with turn_lock:
                 store.require_running(task_id, turn_id)
                 yield
+
+        def read_workbench_input(source, key):
+            if source == "upload":
+                return store.read_upload(task_id, key)
+            if source == "saved":
+                return store.read_run_artifact(task_id, turn_id, key, original=True)
+            return store.read_prior_artifact(task_id, key)
 
         try:
             uploads = store.read_uploads(task_id)
@@ -125,6 +132,11 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None):
                         evidence_answer=run.get("evidence_answer"),
                         expect_files=lambda names: store.expect_files(task_id, names, turn_id=turn_id),
                         delivery_recovery=run.get("delivery_recovery"),
+                        execute_python=workbench.execute if workbench_enabled else None,
+                        read_workbench_input=read_workbench_input,
+                        stage_workbench_output=lambda name, raw: store.stage_workbench_output(
+                            task_id, name, raw, turn_id=turn_id
+                        ),
                         new_user_request=run["kind"] in ("initial", "follow-up", "correction"),
                         search_watch_findings=(lambda query, offset: watch_history.search(store, task_id, query, offset))
                         if watch else None,
@@ -222,6 +234,7 @@ def form_turn_id(form: FormData) -> int:
 
 def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> FastAPI:
     store = Store(Path(data_dir or os.environ.get("WORK_AGENT_DATA_DIR", "data")))
+    workbench_enabled = os.environ.get("WORK_AGENT_WORKBENCH") == "1"
     if model is None and os.environ.get("OPENAI_API_KEY"):
         model = OpenAIModel(
             os.environ["OPENAI_API_KEY"],
@@ -243,7 +256,8 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         stop.clear()
         config_path = os.environ.get("WORK_AGENT_MCP_CONFIG")
         sources = ConnectedSources.from_file(Path(config_path)) if config_path else None
-        worker = Thread(target=work_pending, args=(store, model, wake, stop, turn_lock, clock, sources), daemon=True)
+        worker = Thread(target=work_pending, args=(store, model, wake, stop, turn_lock, clock, sources),
+                        kwargs={"workbench_enabled": workbench_enabled}, daemon=True)
         worker.start()
         try:
             yield
@@ -268,6 +282,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             name="index.html",
             context={
                 "tasks": store.list_tasks(), "enabled": model is not None, "error": error, "draft": draft,
+                "workbench_enabled": workbench_enabled,
                 "prior_revision": prior_revision,
                 "watch_attention": store.watch_attention(),
             },
@@ -792,14 +807,14 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         download: bool = False,
         revision: Annotated[int | None, Query(ge=1, le=MAX_RECORD_NUMBER)] = None,
     ):
-        saved = store.artifact_revision(task_id, name, revision)
+        saved = store.artifact_revision(task_id, name, revision, original=download)
         if saved is None:
             raise HTTPException(404, "Saved file not found.")
         if download:
-            media_type = "text/markdown" if name.endswith(".md") else "text/csv"
+            media_types = {".md": "text/markdown", ".csv": "text/csv", ".xlsx": office_documents.FORMATS[".xlsx"]}
             return Response(
                 saved["content"],
-                media_type=media_type,
+                media_type=media_types[Path(name).suffix],
                 headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"},
             )
         return render_artifact(request, task_id, name, saved, historical=revision is not None)

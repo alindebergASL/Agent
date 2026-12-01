@@ -2,10 +2,9 @@
 
 import re
 
-from .artifact_preview import markdown_preview
+from .artifact_preview import ARTIFACT_NAME, markdown_preview
 
 
-ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(csv|md)")
 SAVE = re.compile(r"(?:please\s+)?(?:also\s+)?save\s+(.+?)[.!]?\Z", re.IGNORECASE)
 SEPARATOR = re.compile(r",\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
 QUOTED = re.compile(

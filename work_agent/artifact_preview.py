@@ -8,6 +8,8 @@ from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererHTML
 
 
+ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(csv|md|xlsx)")
+
 FILE_CITATION = re.compile(
     r"(?:\.\.|/tasks/(?P<task>[a-f0-9]{32}))/(?P<kind>uploads|artifacts)/"
     r"(?P<name>(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)"
@@ -48,7 +50,7 @@ def file_citation(url: str) -> tuple[str | None, str, int | None, int | None] | 
     if match["kind"] == "uploads":
         if match["revision"] or not match["line"]:
             return None
-    elif match["page"] or not match["revision"] or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(csv|md)", name):
+    elif match["page"] or not match["revision"] or not ARTIFACT_NAME.fullmatch(name):
         return None
     return match["task"], name, int(match["revision"] or 0) or None, int(match["line"] or 0) or None
 

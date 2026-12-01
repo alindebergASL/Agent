@@ -1,0 +1,6 @@
+# Optional workbench image. Linux x86-64 and ARM64 use the same Python guest.
+wasi-python==0.1.6 \
+    --hash=sha256:4f96d2f9b79412daaac8637fdb88739c1399f649911855f20130de98a1253073
+wasmtime==51.0.0 \
+    --hash=sha256:cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c \
+    --hash=sha256:4c1ea115c98b1b0fe6dca5f7feb72691ec570fd153a6f9402920233118cacadb

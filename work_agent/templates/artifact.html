@@ -19,7 +19,7 @@
     {% with lines = content.splitlines() %}{% include "source_lines.html" %}{% endwith %}
   </details>
   {% endif %}
-  {% elif historical and name.endswith(".csv") %}
+  {% elif name.endswith(".xlsx") or (historical and name.endswith(".csv")) %}
   {% with lines = content.splitlines() %}{% include "source_lines.html" %}{% endwith %}
   {% else %}
   <pre>{{ content }}</pre>

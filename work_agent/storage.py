@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS artifact_revisions (
     revision INTEGER NOT NULL,
     author TEXT NOT NULL CHECK (author IN ('agent', 'user')),
     content BLOB NOT NULL,
+    original BLOB,
     turn_id INTEGER REFERENCES turns(id),
     PRIMARY KEY (task_id, name, revision)
 );
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS staged_artifacts (
     turn_id INTEGER NOT NULL REFERENCES turns(id),
     name TEXT NOT NULL,
     content BLOB NOT NULL,
+    original BLOB,
     PRIMARY KEY (turn_id, name)
 );
 CREATE TABLE IF NOT EXISTS staged_methods (
@@ -205,6 +207,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                     connection.execute("ALTER TABLE uploads ADD COLUMN content BLOB")
                 if "turn_id" not in columns:
                     connection.execute("ALTER TABLE uploads ADD COLUMN turn_id INTEGER REFERENCES turns(id)")
+            for table in ("artifact_revisions", "staged_artifacts"):
+                columns = connection.execute(f"PRAGMA table_info({table})")
+                if "original" not in {column["name"] for column in columns}:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN original BLOB")
             columns = connection.execute("PRAGMA table_info(saved_methods)")
             if "revision" not in {column["name"] for column in columns}:
                 connection.execute("ALTER TABLE saved_methods ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
@@ -364,7 +370,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             outputs = self._workspace(task_id) / "outputs"
             if task["status"] == "completed" and outputs.is_dir():
                 for path in outputs.iterdir():
-                    if ARTIFACT_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink():
+                    if (path.suffix in (".md", ".csv") and ARTIFACT_NAME.fullmatch(path.name)
+                            and path.is_file() and not path.is_symlink()):
                         connection.execute(
                             """
                             INSERT INTO artifact_revisions (task_id, name, revision, author, content, turn_id)
@@ -615,18 +622,19 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             return self._pin_saved_work(connection, task_id, source_task_id, name, revision)
 
     def read_prior_artifact(self, task_id: str, reference_id: int) -> bytes | None:
-        return self._read_prior(task_id, reference_id, self.read_upload)
+        return self._read_prior(task_id, reference_id, original=True)
 
     def read_prior_text(self, task_id: str, reference_id: int) -> bytes | None:
-        return self._read_prior(task_id, reference_id, self.read_upload_text)
+        return self._read_prior(task_id, reference_id, original=False)
 
-    def _read_prior(self, task_id, reference_id, read_upload):
+    def _read_prior(self, task_id, reference_id, *, original):
         pin = self.prior_artifact(task_id, reference_id)
         if pin is None:
             return None
         if pin["kind"] == "upload":
-            return read_upload(pin["source_task_id"], pin["name"])
-        saved = self.artifact_revision(pin["source_task_id"], pin["name"], pin["revision"])
+            reader = self.read_upload if original else self.read_upload_text
+            return reader(pin["source_task_id"], pin["name"])
+        saved = self.artifact_revision(pin["source_task_id"], pin["name"], pin["revision"], original=original)
         return saved["content"] if saved else None
 
     def stop_schedule(self, schedule_id: int, *, now: datetime) -> None:
@@ -1117,7 +1125,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             self._running_turn(connection, task_id, turn_id)
 
     def _artifact_bytes(self, name: str, content: str) -> bytes:
-        if not ARTIFACT_NAME.fullmatch(name):
+        if not ARTIFACT_NAME.fullmatch(name) or not name.endswith((".csv", ".md")):
             raise ValueError("Use a simple filename ending in .csv or .md.")
         data = content.encode("utf-8")
         if len(data) > MAX_ARTIFACT_BYTES:
@@ -1128,7 +1136,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
         if not isinstance(names, list) or not names or any(
             not isinstance(name, str) or not ARTIFACT_NAME.fullmatch(name) for name in names
         ):
-            raise ValueError("Declare one or more output filenames ending in .md or .csv.")
+            raise ValueError("Declare one or more output filenames ending in .md, .csv or .xlsx.")
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
@@ -1141,17 +1149,37 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             return {"expected_files": [entry["name"] for entry in deliveries.files(connection, active)]}
 
     def stage(self, task_id: str, name: str, content: str, *, turn_id: int | None = None) -> None:
-        data = self._artifact_bytes(name, content)
+        self._stage_artifact(task_id, turn_id, name, self._artifact_bytes(name, content))
+
+    def stage_workbench_output(self, task_id: str, name: str, raw: bytes, *, turn_id: int) -> None:
+        """Validate a file before atomically staging its bytes and any frozen cell text."""
+        if not isinstance(name, str) or not ARTIFACT_NAME.fullmatch(name):
+            raise ValueError("Use a simple filename ending in .md, .csv or .xlsx.")
+        if not isinstance(raw, bytes) or len(raw) > MAX_ARTIFACT_BYTES:
+            raise ValueError("An artifact must contain at most 1 MiB of file data.")
+        if name.endswith(".xlsx"):
+            projection = office_documents.extract(raw, ".xlsx", generated=True).encode("utf-8")
+            self._stage_artifact(task_id, turn_id, name, projection, original=raw)
+        else:
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("Markdown and CSV output must contain UTF-8 text.") from None
+            if "\x00" in content:
+                raise ValueError("Markdown and CSV output cannot contain null bytes.")
+            self._stage_artifact(task_id, turn_id, name, raw)
+
+    def _stage_artifact(self, task_id, turn_id, name, data, *, original=None):
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
             deliveries.validate_writes(connection, active, [name])
             connection.execute(
                 """
-                INSERT INTO staged_artifacts (turn_id, name, content) VALUES (?, ?, ?)
-                ON CONFLICT(turn_id, name) DO UPDATE SET content = excluded.content
+                INSERT INTO staged_artifacts (turn_id, name, content, original) VALUES (?, ?, ?, ?)
+                ON CONFLICT(turn_id, name) DO UPDATE SET content = excluded.content, original = excluded.original
                 """,
-                (active, name, data),
+                (active, name, data, original),
             )
 
     def stage_method(
@@ -1287,7 +1315,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 self._discard_drafts(connection, active)
             drafts = connection.execute(
                 """
-                SELECT draft.name, draft.content, COALESCE(pins.revision, 0) AS expected,
+                SELECT draft.name, draft.content, draft.original, COALESCE(pins.revision, 0) AS expected,
                       (SELECT COALESCE(MAX(revision), 0) FROM artifact_revisions
                          WHERE task_id = ? AND name = draft.name) AS current
                 FROM staged_artifacts AS draft
@@ -1307,10 +1335,11 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                     )
             connection.executemany(
                 """
-                INSERT INTO artifact_revisions (task_id, name, revision, author, content, turn_id)
-                VALUES (?, ?, ?, 'agent', ?, ?)
+                INSERT INTO artifact_revisions (task_id, name, revision, author, content, original, turn_id)
+                VALUES (?, ?, ?, 'agent', ?, ?, ?)
                 """,
-                ((task_id, draft["name"], draft["current"] + 1, draft["content"], active) for draft in drafts),
+                ((task_id, draft["name"], draft["current"] + 1, draft["content"], draft["original"], active)
+                 for draft in drafts),
             )
             connection.execute(
                 """
@@ -1361,10 +1390,14 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             connection.execute("UPDATE turns SET status=?, error=? WHERE id=?", (status, message, active))
             connection.execute("UPDATE tasks SET status=?, error=? WHERE id=?", (status, message, task_id))
 
-    def artifact_revision(self, task_id: str, name: str, revision: int | None = None) -> dict | None:
+    def artifact_revision(
+        self, task_id: str, name: str, revision: int | None = None, *, original: bool = False,
+    ) -> dict | None:
+        """Load frozen text for readers, or exact original bytes for downloads."""
         if not ARTIFACT_NAME.fullmatch(name):
             return None
-        query = "SELECT revision, author, content FROM artifact_revisions WHERE task_id = ? AND name = ?"
+        content = "COALESCE(original, content)" if original else "content"
+        query = f"SELECT revision, author, {content} AS content FROM artifact_revisions WHERE task_id = ? AND name = ?"
         with self._connection() as connection:
             if revision is None:
                 row = connection.execute(query + " ORDER BY revision DESC LIMIT 1", (task_id, name)).fetchone()
@@ -1383,11 +1416,12 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             )
             return [dict(row) for row in rows]
 
-    def read_run_artifact(self, task_id: str, turn_id: int, name: str) -> bytes | None:
+    def read_run_artifact(self, task_id: str, turn_id: int, name: str, *, original: bool = False) -> bytes | None:
+        content = "COALESCE(saved.original, saved.content)" if original else "saved.content"
         with self._connection() as connection:
             row = connection.execute(
-                """
-                SELECT saved.content FROM turn_artifacts AS pins
+                f"""
+                SELECT {content} AS content FROM turn_artifacts AS pins
                 JOIN turns ON turns.id = pins.turn_id
                 JOIN artifact_revisions AS saved ON saved.task_id = turns.task_id AND saved.name = pins.name
                     AND saved.revision = pins.revision
@@ -1423,7 +1457,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             return revision
 
     def read_artifact(self, task_id: str, name: str) -> bytes | None:
-        artifact = self.artifact_revision(task_id, name)
+        artifact = self.artifact_revision(task_id, name, original=True)
         return artifact["content"] if artifact else None
 
     def _method_values(self, title: str, scope: str, procedure: str, evidence: str) -> tuple[str, ...]:
