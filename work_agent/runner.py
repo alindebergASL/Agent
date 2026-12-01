@@ -190,7 +190,8 @@ FIRST_ARTIFACT_WRITE = _tool(
 RUN_PYTHON = _tool(
     "run_python",
     "Run Python in a fresh local workbench with selected file bytes at /inputs/<name>. "
-    "Inspect data with print, or create one declared .csv, .md or .xlsx at /outputs/<output_name>. "
+    "Inspect data with print, or write one declared .csv, .md or .xlsx directly to /outputs/<output_name>. "
+    "The /outputs directory is already mounted. Skip directory creation. "
     "Use standard library modules or xlsxwriter.Workbook(path, {'in_memory': True}) and close the workbook. "
     "Write source text, including identifiers, URLs and formula-like strings, with worksheet.write_string. "
     "Each call runs offline in a fresh workspace.",
