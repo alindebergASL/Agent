@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "deliveries.html" import file_status with context %}
 {% from "watch_evidence.html" import source_links %}
 {% block body %}
 {% if watch_attention %}
@@ -11,6 +12,7 @@
     {{ source_links(notice.evidence) }}
     <p class="help">{{ notice.request|truncate(110) }} · {{ notice.due_at|watch_time }}</p>
     <div class="watch-controls">
+      {% if notice.resumed_task_id %}<a href="{{ url_for('assignment', task_id=notice.resumed_task_id) }}">Open resumed assignment</a>{% endif %}
       <a href="{{ url_for('assignment', task_id=notice.task_id) }}">Open check</a>
       {% for target in notice.reassessment_targets %}
       <form action="{{ url_for('reassess_notice', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">
@@ -53,7 +55,7 @@
   {% endif %}
   <form action="{{ submit_url }}" method="post" enctype="multipart/form-data">
     <label for="request">What would you like done?</label>
-    <textarea id="request" name="request" rows="6" maxlength="8000" required>{{ draft }}</textarea>
+    <textarea id="request" name="request" rows="6" maxlength="8000" required{% if workbench_enabled %} placeholder="For example, reconcile the attached CSVs and save an Excel workbook with the source rows."{% endif %}>{{ draft }}</textarea>
     <label for="files">Supporting files</label>
     {% include "upload_help.html" %}
     <input id="files" name="files" type="file" multiple aria-describedby="file-help">
@@ -65,7 +67,8 @@
   <h2>Assignments</h2>
   <ul class="entries">
     {% for task in tasks %}
-    <li><a href="{{ url_for('assignment', task_id=task.id) }}">{{ task.request | truncate(100) }}</a>
+    <li><div><a href="{{ url_for('assignment', task_id=task.id) }}">{{ task.request | truncate(100) }}</a>
+      {% if task.deliveries %}{{ file_status(task.id, task.deliveries) }}{% endif %}</div>
       <span class="status" data-state="{{ task.status }}">{{ task.status | capitalize }}</span>
     </li>
     {% endfor %}

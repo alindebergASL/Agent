@@ -1,0 +1,6 @@
+services:
+  app:
+    build:
+      target: workbench
+    environment:
+      WORK_AGENT_WORKBENCH: "1"

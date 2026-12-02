@@ -1,17 +1,20 @@
 {% extends "base.html" %}
+{% from "deliveries.html" import file_status with context %}
 {% block title %}Assignment · Work Agent{% endblock %}
 {% block head %}
-{% if task.status in ("queued", "running") and not form_error and not control_error %}
+{% if (task.status in ("queued", "running") or task.evidence_wait) and not form_error and not control_error %}
 <script>
   window.setInterval(() => {
     const controls = document.getElementById("turn-controls");
     const correction = document.getElementById("correction");
-    if (!controls?.contains(document.activeElement) && !correction?.value) {
+    const reply = document.getElementById("follow-up");
+    if (!controls?.contains(document.activeElement) && !correction?.value &&
+        !reply?.form?.contains(document.activeElement) && !reply?.value && !document.getElementById("files")?.files.length) {
       window.location.reload();
     }
-  }, 2000);
+  }, {{ 30000 if task.evidence_wait else 2000 }});
 </script>
-<noscript><meta http-equiv="refresh" content="2"></noscript>
+{% if not task.evidence_wait %}<noscript><meta http-equiv="refresh" content="2"></noscript>{% endif %}
 {% endif %}
 {% endblock %}
 {% block body %}
@@ -25,12 +28,12 @@
 <section class="panel">
   <div class="heading">
     <h1>Assignment</h1>
-    <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{{ "Waiting for your input" if waiting else task.status | capitalize }}</span>
+    <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{% if task.evidence_wait %}Waiting for evidence{% elif waiting %}Waiting for your input{% else %}{{ task.status | capitalize }}{% endif %}</span>
   </div>
   {% for turn in task.turns %}
   <div class="turn" data-turn-id="{{ turn.id }}" data-turn-status="{{ turn.status }}" data-turn-kind="{{ turn.kind }}">
     <div class="heading">
-      <h2>{{ {"initial": "Original request", "follow-up": "Follow-up", "correction": "Correction", "continuation": "Continuation", "answer": "Your answer"}.get(turn.kind, "Request") }}</h2>
+      <h2>{% if turn.evidence_watch_id %}<a href="{{ url_for('watch_detail', watch_id=turn.evidence_watch_id) }}">Source update</a>{% else %}{{ {"initial": "Original request", "follow-up": "Follow-up", "correction": "Correction", "continuation": "Continuation", "answer": "Your answer"}.get(turn.kind, "Request") }}{% endif %}</h2>
       {% if not loop.last %}<span class="status" data-state="{{ turn.status }}">{{ "Asked for input" if turn.status == "waiting" else turn.status | capitalize }}</span>{% endif %}
     </div>
     <p class="prose">{{ turn.request }}</p>
@@ -41,6 +44,9 @@
     {% endif %}
   </div>
   {% endfor %}
+  {% if task.evidence_wait %}
+  <p>Checking <a href="{{ url_for('watch_detail', watch_id=task.evidence_wait.watch_id) }}">{{ task.evidence_wait.source_tool }}</a> for the missing evidence. This assignment will resume when the source answers the question.</p>
+  {% endif %}
   {% if task.prior_artifacts %}
   <h2>Referenced files</h2>
   <ul>
@@ -57,11 +63,18 @@
     {% endfor %}
   </ul>
   {% endif %}
-  {% if task.artifacts %}
+  {% if task.deliveries %}
+  <h2>Requested files</h2>
+  {{ file_status(task.id, task.deliveries) }}
+  {% endif %}
+  {% set delivered_names = task.deliveries | default([]) | selectattr("saved") | map(attribute="name") | list %}
+  {% set pending_names = task.deliveries | default([]) | rejectattr("saved") | map(attribute="name") | list %}
+  {% set other_artifacts = task.artifacts | reject("in", delivered_names) | list %}
+  {% if other_artifacts %}
   <h2>Saved files</h2>
   <ul class="entries">
-    {% for name in task.artifacts %}
-    <li><a href="{{ url_for('artifact', task_id=task.id, name=name) }}">{{ name }}</a></li>
+    {% for name in other_artifacts %}
+    <li><a href="{{ url_for('artifact', task_id=task.id, name=name) }}">{{ name }}</a>{% if name in pending_names %}<span>Previous revision</span>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
@@ -69,7 +82,7 @@
   <p><a href="{{ url_for('method_from_task', task_id=task.id) }}">Save reusable method</a></p>
   {% endif %}
 </section>
-{% if task.status in ("queued", "running", "interrupted", "waiting") or control_error %}
+{% if task.status in ("queued", "running", "interrupted", "waiting") or task.can_retry_evidence_answer or control_error %}
 <section id="turn-controls" class="panel">
   <h2>Turn controls</h2>
   {% if control_error %}<p class="notice" role="alert">{{ control_error }}</p>{% endif %}
@@ -87,7 +100,7 @@
     <button type="submit"{% if not follow_up_enabled or task.status != "running" %} disabled{% endif %}>Send correction</button>
   </form>
   {% endif %}
-  {% if task.status == "interrupted" %}
+  {% if task.status == "interrupted" or task.can_retry_evidence_answer %}
   <form action="{{ url_for('continue_turn', task_id=task.id) }}" method="post">
     <input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">
     <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>Continue</button>
@@ -98,7 +111,7 @@
 {% if form_error %}<p class="notice" role="alert">{{ form_error }}</p>{% endif %}
 {% if waiting or task.can_follow_up %}
 <section class="panel">
-  <h2>{{ "Answer the question" if waiting else "Continue assignment" }}</h2>
+  <h2>{% if task.evidence_wait %}Supply the answer yourself{% elif waiting %}Answer the question{% else %}Continue assignment{% endif %}</h2>
   {% if not follow_up_enabled %}<p class="notice">Configure a model to continue this assignment.</p>{% endif %}
   <form action="{{ url_for('answer' if waiting else 'follow_up', task_id=task.id) }}" method="post" enctype="multipart/form-data">
     {% if waiting %}<input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">{% endif %}

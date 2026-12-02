@@ -7,6 +7,9 @@
   <h1>Watch</h1>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
   <p class="prose">{{ watch.request }}</p>
+  {% if watch.evidence_wait %}
+    <p>Source <code>{{ watch.evidence_wait.source_tool }}</code> · <a href="{{ url_for('assignment', task_id=watch.evidence_wait.task_id) }}">Open original assignment</a></p>
+  {% endif %}
   {% if watch.required_urls %}<p>Required pages</p>{{ source_links(watch.required_urls) }}{% endif %}
   {% if watch.subject %}
     <p>Watching <a href="{{ watch.subject.url }}">{{ watch.subject.label }}</a>
@@ -16,7 +19,7 @@
     </p>
   {% endif %}
   {% if watch.stopped_at is none %}
-    <p>Checks {{ "every day" if watch.cadence == "daily" else "every " ~ weekdays[watch.weekday] }} at {{ watch.local_time }} Pacific.
+    <p>{% if watch.evidence_wait %}Checks every 15 minutes.{% else %}Checks {{ "every day" if watch.cadence == "daily" else "every " ~ weekdays[watch.weekday] }} at {{ watch.local_time }} Pacific.{% endif %}
        Next check {{ watch.next_run_at|watch_time }}.</p>
     <div class="watch-controls">
       <form action="{{ url_for('check_watch_now', watch_id=watch.id) }}" method="post">

@@ -1,5 +1,6 @@
 *
 !requirements.txt
+!requirements-workbench.txt
 !work_agent/
 !work_agent/**/
 !work_agent/**/*.py
@@ -10,4 +11,8 @@
 !tests/**/
 !tests/**/*.py
 !tests/fixtures/watch-bulletin/*.csv
+!tests/fixtures/evidence-wait/*.csv
+!examples/
+!examples/workbench/
+!examples/workbench/*.csv
 **/__pycache__/

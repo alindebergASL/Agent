@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from urllib.parse import urlsplit
 from zipfile import ZipFile
+
+from defusedxml import ElementTree
 
 FORMATS = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -62,7 +65,35 @@ def word_rows(data):
                         yield f"Table {t}, row {r}, column {c}", "text", cell.text
 
 
-def project(data, ext):
+def validate_generated_workbook(package):
+    # A workbook may open in openpyxl even when it carries macros, embedded
+    # objects or external connections. Those parts would survive a raw download.
+    workbook_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    unsafe_types = ("macroenabled", "macrosheet", "vbaproject", "activex", "oleobject",
+                    "externallink", "querytable", "connections+xml")
+    manifest = ElementTree.fromstring(package.read("[Content_Types].xml"))
+    types = [part.get("ContentType", "").lower() for part in manifest]
+    if workbook_type not in types or any(token in item for item in types for token in unsafe_types):
+        raise ValueError("Use a macro-free workbook without embedded or connected content.")
+    for entry in package.namelist():
+        path = entry.lower()
+        if path.startswith(("xl/embeddings/", "xl/activex/", "xl/externallinks/")):
+            raise ValueError("Embedded and externally linked workbook content is unsupported.")
+        if path.endswith(".rels"):
+            relationships = ElementTree.fromstring(package.read(entry))
+            for rel in relationships:
+                if rel.get("TargetMode", "").lower() != "external":
+                    continue
+                # A clickable source link is common in a report. Linked workbook data
+                # and other external resources can load when the file opens.
+                target = urlsplit(rel.get("Target", ""))
+                if (rel.get("Type") == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                        and target.scheme in {"https", "http"} and target.hostname):
+                    continue
+                raise ValueError("External data and non-web hyperlinks are unsupported.")
+
+
+def project(data, ext, *, generated=False):
     with ZipFile(io.BytesIO(data)) as package:
         parts = package.infolist()
         if len(parts) > 5000 or sum(p.file_size for p in parts) > 64 * 1024 * 1024:
@@ -71,6 +102,8 @@ def project(data, ext):
             raise ValueError("Use an unencrypted Office document with unique parts.")
         if any(p.filename.lower().endswith("vbaproject.bin") for p in parts):
             raise ValueError("Export a macro-free copy.")
+        if generated:
+            validate_generated_workbook(package)
     rows = workbook_rows(data) if ext == ".xlsx" else word_rows(data)
     size = 0
     lines = []
@@ -89,23 +122,28 @@ def project(data, ext):
     return "\n".join(lines)
 
 
-def extract(data, ext):
+def extract(data, ext, *, generated=False):
     if len(data) > MAX_BYTES:
         raise ValueError("Office uploads may be up to 16 MiB.")
     try:
         result = subprocess.run(["/usr/bin/prlimit", "--as=536870912", "--cpu=12", "--core=0", "--",
-                                 sys.executable, "-m", "work_agent.office_documents", ext],
+                                 sys.executable, "-m", "work_agent.office_documents", ext,
+                                 *(["--generated"] if generated else [])],
                                 input=data, capture_output=True, timeout=18,
                                 env={"PATH": os.defpath, "LC_ALL": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"})
     except subprocess.TimeoutExpired:
         raise ValueError("Office extraction timed out. Split the document.") from None
     if result.returncode:
+        if generated:
+            raise ValueError("Use a readable, macro-free XLSX workbook within the reader limits. "
+                             "Embedded objects, external data and non-web hyperlinks are unsupported.")
         raise ValueError("Could not read this Office document. Use a supported, unencrypted file within the reader limits.")
     return result.stdout.decode("utf-8")
 
 
 if __name__ == "__main__":
     try:
-        sys.stdout.buffer.write(project(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1]).encode())
+        sys.stdout.buffer.write(project(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1],
+                                        generated="--generated" in sys.argv[2:]).encode())
     except Exception:
         sys.exit(1)

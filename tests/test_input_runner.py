@@ -1,9 +1,10 @@
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.quote_fixture import answer, call, tool_outputs
-from work_agent.runner import MAX_QUESTION_LENGTH, MAX_TOOL_CALLS, AssignmentError, NeedsUserInput, run_assignment
+from work_agent.runner import MAX_QUESTION_LENGTH, MAX_TOOL_CALLS, AssignmentError, EvidenceWait, NeedsUserInput, run_assignment
 
 
 def response(*items):
@@ -65,6 +66,91 @@ class InputRunnerTests(unittest.TestCase):
         outputs = tool_outputs(records)
         for item in invalid:
             self.assertIn("error", outputs[item["call_id"]])
+
+    def test_evidence_wait_requires_a_direct_single_call_and_an_available_source(self):
+        source = "mcp_supplier__updates"
+        catalog = SimpleNamespace(tools=[{"name": source}], warnings=[])
+        fields = {"source_tool": source, "question": "What is the new rate?", "condition": "The effective rate for this order."}
+        wait = call("wait", "wait_for_evidence", **fields)
+        model = Mock()
+        model.respond.side_effect = [
+            response(call("other", "wait_for_evidence", **{**fields, "source_tool": "guessed"})),
+            response({**wait, "call_id": "nested", "caller": {"type": "program", "caller_id": "program"}}),
+            response(call("blank", "wait_for_evidence", **{**fields, "condition": "   "})),
+            response(call("write", "write_artifact", name="draft.md", content="Draft"), wait),
+            response(wait),
+        ]
+        records = []
+        stage = Mock()
+        with self.assertRaises(EvidenceWait) as paused:
+            run_assignment(model, "Finish when the supplier posts the rate.", {}, stage, Mock(), records.append,
+                           connected_catalog=catalog)
+        self.assertEqual(vars(paused.exception), fields)
+        stage.assert_not_called()
+        outputs = tool_outputs(records)
+        for call_id in ("other", "nested", "blank", "write"):
+            self.assertIn("error", outputs[call_id])
+        model.respond.side_effect = [response(wait), response(answer("No source configured."))]
+        records.clear()
+        run_assignment(model, "Finish when the supplier posts the rate.", {}, stage, Mock(), records.append)
+        self.assertIn("error", tool_outputs(records)["wait"])
+        self.assertNotIn("wait_for_evidence", [tool.get("name") for tool in model.respond.call_args.args[1]])
+
+    def test_evidence_answer_requires_reading_the_specific_receipt_before_write_or_completion(self):
+        owner = "a" * 32
+        ref = "b" * 32
+        url = f"/tasks/{owner}/evidence/{ref}"
+        second_ref = "d" * 32
+        second_url = f"/tasks/{owner}/evidence/{second_ref}"
+        model = Mock()
+        read = {"start_line": 0, "line_count": 1}
+        write = {"name": "answer.md", "content": "Final"}
+        model.respond.side_effect = [
+            response(call("guess", "read_cited_evidence", source_url=url[:-1] + "c", **read)),
+            response(call("early", "write_artifact", **write)),
+            response(answer("Done early.")),
+            response(call("read", "read_cited_evidence", source_url=url, **read)),
+            response(call("partial", "write_artifact", **write)),
+            response(call("ask", "request_user_input", question="What is the rate?")),
+            response(call("second", "read_cited_evidence", source_url=second_url, **read)),
+            response(call("done", "write_artifact", **write)),
+            response(answer("Done.")),
+        ]
+        store, stage, records = Mock(), Mock(), []
+        store.source_evidence.return_value = {"data": {"value": 85}}
+        run_assignment(model, "Resume", {}, stage, Mock(), records.append, project_note_store=store,
+                       evidence_answer={"title": "Rate issued", "why": "Rate is available", "evidence": [url, second_url]})
+        self.assertEqual([args for args, _kwargs in store.source_evidence.call_args_list],
+                         [(owner, ref), (owner, second_ref)])
+        stage.assert_called_once_with("answer.md", "Final")
+        outputs = tool_outputs(records)
+        self.assertIn("error", outputs["guess"])
+        self.assertIn("error", outputs["early"])
+        self.assertIn("error", outputs["partial"])
+        self.assertIn("error", outputs["ask"])
+        self.assertEqual(outputs["read"]["data"], {"value": 85})
+
+    def test_correction_can_consult_or_skip_historical_answer_receipt(self):
+        owner, ref = "a" * 32, "b" * 32
+        url = f"/tasks/{owner}/evidence/{ref}"
+        historical = {"historical": True, "title": "Rate issued", "why": "A rate was published", "evidence": [url]}
+        read = call("rate", "read_cited_evidence", source_url=url, start_line=0, line_count=1)
+        store = Mock()
+        store.source_evidence.return_value = {"data": {"rate": 85}}
+        for request, responses in [
+            ("Change course and summarize my agenda.", [response(answer("Agenda summary."))]),
+            ("Use the earlier receipt to revise my estimate.", [response(read), response(answer("Estimate revised."))]),
+        ]:
+            with self.subTest(request=request):
+                model, records = Mock(), []
+                model.respond.side_effect = responses
+                run_assignment(model, request, {}, Mock(), Mock(), records.append, project_note_store=store,
+                               evidence_answer=historical)
+                if len(responses) > 1:
+                    self.assertEqual(tool_outputs(records)["rate"]["data"], {"rate": 85})
+                else:
+                    store.source_evidence.assert_not_called()
+        store.source_evidence.assert_called_once_with(owner, ref)
 
     def test_question_cannot_exceed_tool_budget(self):
         reads = [call(f"calc-{n}", "calculate", expression="1") for n in range(MAX_TOOL_CALLS)]

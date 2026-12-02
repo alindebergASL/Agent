@@ -1,0 +1,10 @@
+{% macro file_status(task_id, deliveries) -%}
+<dl class="delivery-status">
+  {% for file in deliveries %}
+  <div>
+    <dt>{% if file.saved %}<a href="{{ url_for('artifact', task_id=task_id, name=file.name) }}">{{ file.name }}</a>{% else %}{{ file.name }}{% endif %}</dt>
+    <dd>{{ "Saved" if file.saved else "Outstanding" }}</dd>
+  </div>
+  {% endfor %}
+</dl>
+{%- endmacro %}

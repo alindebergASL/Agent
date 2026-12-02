@@ -1,0 +1,3 @@
+issuer_id,item_id,kind,status,subject,detail
+Supplier A,A-01,quote,published,Quote for one shipment,USD 980 before freight. Freight will appear as a separate notice for this quote.
+Supplier B,B-01,quote,published,Quote for one shipment,USD 1050 delivered. Freight included.

@@ -1,6 +1,6 @@
 # Work Agent
 
-Work Agent accepts a request and uploaded PDFs or text files, runs a background assignment, and saves the resulting CSV and Markdown files for you to reopen.
+Work Agent accepts a request and supporting files, runs a background assignment, and saves the results for you to reopen. The optional Python workbench can analyze selected files and produce downloadable Excel workbooks. [Start the workbench and try a reconciliation](docs/workbench.md).
 
 The app can batch independent file reads in an OpenAI-hosted program and still use direct calls for individual operations. Both paths use the same file reader. Calculations and artifact writes use direct calls. For public research, the hosted web tool can search and open source pages. Ask for a saved brief with links to the pages that support its claims.
 
@@ -129,11 +129,23 @@ Open the saved recommendation, choose **Edit Markdown**, and save your changes. 
 
 The agent reads the saved revisions that were current when its turn started. If you edit one of the files it is replacing before it finishes, the app keeps your edit and leaves that turn’s draft outputs unpublished. Submit a follow-up to retry against the saved revisions.
 
+### Finish outstanding files
+
+For assignments that produce files, the agent identifies the requested Markdown and CSV outputs. Direct instructions such as “Also save receiving.csv.” record that filename even if the model overlooks it. The dashboard and assignment page show **Saved** or **Outstanding** beside each recorded filename. A file becomes saved when its revision is published.
+
+If a turn finishes with files outstanding, the app publishes the work it has and queues another turn on the same assignment. That turn can read your edits and write only the outstanding files. Restarting the app with the same data volume resumes this work. If a recovery turn finishes without publishing any outstanding file, the assignment pauses and offers **Continue**. [Run the delivery-note and CSV restart test](docs/repair-proposals.md#verify-the-final-response-at-the-working-turn-limit).
+
 ### Answer a question from the agent
 
 When the agent needs a missing fact, source, or decision to finish, the assignment can show **Waiting for your input**. The worker is free to run other assignments. Reopen the same assignment after a restart and answer with text, supporting files, or both. The agent receives the original request, its question, your reply, and the available sources. The run history keeps the earlier tool calls. Only completed turns publish their draft files and methods.
 
 For example, upload a unit price and ask for a firm delivered total when only you know the freight charge. When asked, attach the freight terms. The finished calculation and both sources are available in the same assignment.
+
+### Finish when a connected source has the answer
+
+You can ask Agent to wait for a specific update from a connected read-only tool. For example, “When purchasing posts freight for quote A-01, finish this comparison and save the recommendation.” If the rate is missing, the assignment can create a watch that checks the source immediately and every 15 minutes. When a check finds the requested evidence, the worker queues an answer on the original assignment with a link to the captured source record. You can also answer the question yourself or stop the watch.
+
+[Try the freight comparison and Iowa meeting exercise](examples/evidence-wait/README.md).
 
 ### Change course during a turn
 
@@ -141,7 +153,7 @@ Choose **Stop** to stop the current turn. You can send a fresh instruction on th
 
 Once “Waiting for the model” appears in the activity log, the worker has committed to that provider request, including any hosted searches it performs. If you stop or correct the turn at that point, the worker discards the result when it returns. The old turn can no longer run an application tool or publish a draft. The worker can then pick up the next queued turn.
 
-Closing the browser leaves the app working. If the app restarts during a turn, reopen the assignment and choose **Continue**. The app queues the interrupted request against the original uploads and the current saved revisions. The interrupted turn and its recorded steps stay in the history, and published artifacts remain available at their existing links.
+Closing the browser leaves the app working. If the app restarts during ordinary work, reopen the assignment and choose **Continue**. The app queues the interrupted request against the original uploads and the current saved revisions. Recovery of outstanding files resumes automatically. The interrupted turn and its recorded steps stay in the history, and published artifacts remain available at their existing links.
 
 ### Reuse a verified method
 

@@ -55,6 +55,24 @@ class WatchAssessmentTests(unittest.TestCase):
         finding["evidence"].append(DRAFT)
         self.assertEqual(w.validate(receipt("material", POLICY, DRAFT, findings=[finding]))["findings"], [finding])
 
+    def test_wait_accepts_only_one_finding_grounded_in_current_named_tool_receipts(self):
+        tool = "mcp_purchasing__list_rates"
+        previous = {"outcome": "baseline", "evidence": [POLICY]}
+        w = WatchAssessment({"evidence_wait": {"source_tool": tool}, "previous": previous}, TASK)
+        other = "../evidence/" + "c" * 32
+        w.observe("mcp_other__list_rates", {"data": [10], "evidence_url": other}, {}, connected=True)
+        finding = {"key": "rate-received", "title": "Rate available", "why": "Finishes comparison", "evidence": [other]}
+        with self.assertRaisesRegex(ValueError, "named"):
+            w.validate(receipt("material", other, POLICY, findings=[finding]))
+        w.observe(tool, {"data": [85], "evidence_url": SNAPSHOT}, {}, connected=True)
+        for links in ([other], [POLICY], [SNAPSHOT, POLICY]):
+            with self.subTest(links=links), self.assertRaisesRegex(ValueError, "named tool"):
+                w.validate(receipt("material", other, POLICY, SNAPSHOT, findings=[{**finding, "evidence": links}]))
+        supported = {**finding, "evidence": [SNAPSHOT]}
+        with self.assertRaisesRegex(ValueError, "one finding"):
+            w.validate(receipt("material", SNAPSHOT, findings=[supported, supported]))
+        self.assertEqual(w.validate(receipt("material", SNAPSHOT, findings=[supported]))["outcome"], "material")
+
     def test_note_reads_make_only_returned_claims_citable_as_historical_evidence(self):
         w = WatchAssessment({"request": "Monitor policy"}, TASK)
         claim = NOTE + "#claim-1"
