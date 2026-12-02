@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
 from .delivery_requests import ARTIFACT_NAME
-from . import memory_context, project_notes
+from . import memory_context, method_scripts, project_notes
 from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
 from .scheduling import latest_occurrence, next_occurrence, parse_schedule_time, scheduled_request
@@ -149,6 +149,10 @@ CREATE TABLE IF NOT EXISTS saved_methods (
     evidence TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS saved_python_methods (
+    method_id INTEGER PRIMARY KEY REFERENCES saved_methods(id) ON DELETE CASCADE,
+    script TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS saved_methods_recent ON saved_methods(updated_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS weekly_schedules (
@@ -620,6 +624,15 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
     def pin_saved_work(self, task_id: str, source_task_id: str, name: str, revision: int | None) -> dict:
         with self._connection() as connection:
             return self._pin_saved_work(connection, task_id, source_task_id, name, revision)
+
+    def read_workbench_input(self, task_id: str, turn_id: int, source: str, key) -> bytes | None:
+        if source == "upload":
+            return self.read_upload(task_id, key)
+        if source == "saved":
+            return self.read_run_artifact(task_id, turn_id, key, original=True)
+        if source == "prior":
+            return self.read_prior_artifact(task_id, key)
+        return None
 
     def read_prior_artifact(self, task_id: str, reference_id: int) -> bytes | None:
         return self._read_prior(task_id, reference_id, original=True)
@@ -1473,7 +1486,15 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
     def _method_timestamp(self) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
-    def save_method(self, source_task_id: str, title: str, scope: str, procedure: str, evidence: str) -> int:
+    def python_method_candidates(self, source_task_id: str) -> list[dict]:
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            return method_scripts.candidates(connection, self, source_task_id)
+
+    def save_method(
+        self, source_task_id: str, title: str, scope: str, procedure: str, evidence: str, *,
+        python_step_id: int | None = None,
+    ) -> int:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             source = connection.execute("SELECT status FROM tasks WHERE id = ?", (source_task_id,)).fetchone()
@@ -1482,13 +1503,21 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             if source["status"] != "completed":
                 raise ValueError("Save a method from a completed assignment.")
             values = self._method_values(title, scope, procedure, evidence)
-            return connection.execute(
+            method_id = connection.execute(
                 """
                 INSERT INTO saved_methods (source_task_id, title, scope, procedure, evidence, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?) RETURNING id
                 """,
                 (source_task_id, *values, self._method_timestamp()),
             ).fetchone()["id"]
+            if python_step_id is not None:
+                scripts = (method_scripts.candidates(connection, self, source_task_id, step_id=python_step_id)
+                           if type(python_step_id) is int else [])
+                if not scripts:
+                    raise ValueError("Choose a Python call that produced a published file in this assignment.")
+                connection.execute("INSERT INTO saved_python_methods(method_id,script) VALUES(?,?)",
+                                   (method_id, json.dumps(scripts[0])))
+            return method_id
 
     def list_methods(self, *, limit: int | None = None) -> list[dict]:
         if limit is not None and (type(limit) is not int or not 0 <= limit < 2**63):
@@ -1515,8 +1544,17 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
 
     def get_method(self, method_id: int) -> dict | None:
         with self._connection() as connection:
-            row = connection.execute("SELECT * FROM saved_methods WHERE id = ?", (method_id,)).fetchone()
-            return dict(row) if row else None
+            row = connection.execute("""
+                SELECT m.*, p.script FROM saved_methods m
+                LEFT JOIN saved_python_methods p ON p.method_id=m.id WHERE m.id=?
+            """, (method_id,)).fetchone()
+            if row is None:
+                return None
+            method = dict(row)
+            script = method.pop("script")
+            if script is not None:
+                method["python"] = json.loads(script)
+            return method
 
     def _require_method_revision(self, connection, method_id: int, expected_revision: int) -> None:
         row = connection.execute("SELECT revision FROM saved_methods WHERE id = ?", (method_id,)).fetchone()

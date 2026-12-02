@@ -1,0 +1,14 @@
+{% macro script_details(script) %}
+<details>
+  <summary>Inspect script and inputs</summary>
+  {% if script.inputs %}
+  <ul>
+    {% for input in script.inputs %}
+    <li><code>{{ input.name }}</code>{% if input.columns %} requires {{ input.columns|join(", ") }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <pre><code>{{ script.code }}</code></pre>
+  <p class="help prose">Script SHA-256 <code>{{ script.sha256 }}</code></p>
+</details>
+{% endmacro %}

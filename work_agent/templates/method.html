@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "method_script.html" import script_details %}
 {% block title %}{{ method.title }} · Work Agent{% endblock %}
 {% block body %}
 <a class="back" href="{{ url_for('methods') }}">← Saved methods</a>
@@ -13,6 +14,11 @@
   <p class="prose">{{ method.procedure }}</p>
   <h2>Evidence</h2>
   <p class="prose">{{ method.evidence }}</p>
+  {% if method.python %}
+  <h2>Python method · Revision {{ method.revision }}</h2>
+  <p>Captured from the run that produced <a href="{{ url_for('artifact', task_id=method.source_task_id, name=method.python.output_name) }}?revision={{ method.python.output_revision }}">{{ method.python.output_name }} · Revision {{ method.python.output_revision }}</a>.</p>
+  {{ script_details(method.python) }}
+  {% endif %}
   <p><a href="{{ url_for('assignment', task_id=method.source_task_id) }}">Source assignment</a></p>
   <form action="{{ url_for('remove_method', method_id=method.id) }}" method="post">
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}

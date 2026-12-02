@@ -33,6 +33,8 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .assignment-nav, .schedule-fields { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .schedule-fields select, .schedule-fields input { border: 1px solid #9ca896; border-radius: .4rem; padding: .45rem .65rem; font: inherit; }
 .responsibility-form button { margin-top: .75rem; }
+.method-scripts { margin: 0 0 1rem; min-width: 0; border: 1px solid var(--line); border-radius: .4rem; }
+.method-scripts label, .method-scripts details { margin: .4rem 0; }
 .watch-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .75rem; }
 .watch-controls .secondary { background: var(--surface); color: var(--accent); }
 .watch-sources { overflow-wrap: anywhere; }

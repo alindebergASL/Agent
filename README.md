@@ -159,6 +159,8 @@ Closing the browser leaves the app working. If the app restarts during ordinary 
 
 Check the result of a completed assignment, then choose **Save reusable method**. Give it a short title, describe when it applies, and write the procedure and the evidence you checked. Keep prices, decisions, and notes specific to that assignment out of the reusable procedure.
 
+If the assignment published a file with Python, you can attach the script that produced it. Review the script and its input expectations before saving. A new assignment can reuse that method with its own files. [Try the same-day workbook example](examples/workbench/README.md).
+
 The **Saved methods** page lets you inspect, edit, or remove a method and open its source assignment. For each turn, the worker searches all method titles and scopes and ranks matches by relevance. The model can page through matching summaries, then read a procedure that fits. When the agent retrieves one, its activity and run history show the retrieval. The agent gets the procedure and scope while the evidence and source assignment remain available to you from the method page. [Method selection and paired evaluation](docs/method-selection.md)
 
 The quote demonstration can also run against the offline Responses fixture. Use a separate Compose project so its saved assignments and model configuration stay separate from live runs.

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "method_script.html" import script_details %}
 {% block title %}{% if method_id %}Edit method{% else %}Save reusable method{% endif %} · Work Agent{% endblock %}
 {% block body %}
 {% if removed %}
@@ -29,6 +30,16 @@
     <label for="method-evidence">Evidence</label>
     <textarea id="method-evidence" name="evidence" rows="4" maxlength="{{ limits.evidence }}" required>
 {{ values.get('evidence', '') }}</textarea>
+    {% if scripts %}
+    <fieldset class="method-scripts">
+      <legend>Attach a Python script</legend>
+      <label><input type="radio" name="python_step_id" value=""{% if python_step_id is none %} checked{% endif %}> Save instructions only</label>
+      {% for script in scripts %}
+      <label><input type="radio" name="python_step_id" value="{{ script.step_id }}"{% if python_step_id == script.step_id %} checked{% endif %}> Script that produced {{ script.output_name }} · Revision {{ script.output_revision }}</label>
+      {{ script_details(script) }}
+      {% endfor %}
+    </fieldset>
+    {% endif %}
     {% if not removed %}<button type="submit">{% if method_id %}Save changes{% else %}Save method{% endif %}</button>{% endif %}
   </form>
 </section>
