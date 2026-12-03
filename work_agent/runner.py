@@ -872,6 +872,7 @@ def run_assignment(
     evidence_answer: dict | None = None,
     expect_files: Callable[[list[str]], dict] | None = None,
     delivery_recovery: dict | None = None,
+    answer_deliveries: dict | None = None,
     execute_python: Callable[[str, dict[str, bytes], str | None], WorkbenchResult] | None = None,
     read_workbench_input: Callable[[str, str | int], bytes | None] | None = None,
     stage_workbench_output: Callable[[str, bytes], None] | None = None,
@@ -915,7 +916,8 @@ def run_assignment(
     if pdf_layouts or any(ref.get("pdf_pages") for ref in references.values()):
         offer_pdf_tools()
     watch = watch_assessment.WatchAssessment(watch_context, task_id) if watch_context is not None else None
-    can_declare_files = expect_files is not None and not (watch or watch_finding or delivery_recovery)
+    fixed_deliveries = delivery_recovery or answer_deliveries
+    can_declare_files = expect_files is not None and not (watch or watch_finding or fixed_deliveries)
     workbench_enabled = (not watch and not watch_finding and execute_python is not None
                          and read_workbench_input is not None and stage_workbench_output is not None)
     declared = False
@@ -1007,6 +1009,12 @@ def run_assignment(
             "record IDs and row counts in a separate calculation or inspection call with empty output_name. "
             "For XLSX, close the workbook and verify key values. Output files must be declared deliverables or "
             "outstanding recovery files. An empty output_name inspects inputs without staging a file."
+        )
+    if answer_deliveries and not delivery_recovery:
+        instructions += (
+            " Use the answer and new evidence to finish the original assignment. The answer_deliveries "
+            "list gives the exact filenames already requested. Write each outstanding deliverable under "
+            "its existing name. Preserve the saved files."
         )
     if delivery_recovery:
         instructions += (
@@ -1188,6 +1196,8 @@ def run_assignment(
     current_request = {"request": request, "uploaded_files": list(uploads)}
     if delivery_recovery:
         current_request["delivery_recovery"] = delivery_recovery
+    elif answer_deliveries:
+        current_request["answer_deliveries"] = answer_deliveries
     if pdf_layouts:
         current_request["pdf_documents"] = {name: _pdf_summary(pages) for name, pages in pdf_layouts.items()}
     if watch:
@@ -1330,6 +1340,8 @@ def run_assignment(
         staged_now: set[str] = set()
 
         def check_stage_target(name: str) -> None:
+            if fixed_deliveries and name not in fixed_deliveries["outstanding"]:
+                raise ValueError(f"Write only an outstanding deliverable: {fixed_deliveries['outstanding']}.")
             if unread_answer_sources:
                 raise ValueError("Read every attached evidence_answer receipt before writing the result.")
             if watch_finding and name != watch_finding["target"]["name"]:
@@ -1346,8 +1358,6 @@ def run_assignment(
             if not ARTIFACT_NAME.fullmatch(name):
                 raise ValueError("Use a simple output filename ending in .csv, .md, or .xlsx.")
             check_stage_target(name)
-            if delivery_recovery and name not in delivery_recovery["outstanding"]:
-                raise ValueError("Write only an outstanding file from delivery_recovery.")
             _check_replacement(name, saved_artifacts, fully_read)
             if can_declare_files and name not in expected_names:
                 raise ValueError("Call declare_deliverables with all requested files, including this output, first.")

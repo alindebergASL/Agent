@@ -28,6 +28,10 @@ with open('/inputs/orders.csv') as source:
     assert sum(int(row['ordered']) for row in csv.DictReader(source)) == 21
 """
 
+ANSWER_REQUEST = "Here are the missing quantities."
+SHORTAGES = "order_shortages.xlsx"
+ALIAS = "order-shortfalls.xlsx"
+CORRECTED = "warehouse-corrected.csv"
 FRESH_REQUEST = "Which orders are still short? Save the workbook."
 METHOD = {
     "title": "Find short orders from receipt and adjustment records",
@@ -60,7 +64,7 @@ class TransferModel(ReconcileModel):
 
     def respond(self, history, tools, instructions, *, max_tool_calls):
         task = current_input(history)
-        if task["request"] != FRESH_REQUEST:
+        if task["request"] not in {FRESH_REQUEST, ANSWER_REQUEST}:
             outputs = tool_outputs(history)
             if "declare" in outputs and "source-check" not in outputs:
                 # A one-off check of the first delivery must stay outside the published program.
@@ -73,8 +77,11 @@ class TransferModel(ReconcileModel):
             return complete(call("read-method", "read_method", method_id=method["id"]),
                             *[call("header-" + name, "read_file", file_id=name, start_line=1, line_count=1)
                               for name in task["uploaded_files"]])
-        if "declare" not in receipts:
-            return complete(call("declare", "declare_deliverables", names=[WORKBOOK]))
+        recovery = task.get("delivery_recovery")
+        if "declare" not in receipts and not recovery:
+            # Reproduce the second filename suggested on the real EC2 answer turn.
+            name = ALIAS if task["request"] == ANSWER_REQUEST else SHORTAGES
+            return complete(call("declare", "declare_deliverables", names=[name]))
         if "run-method" in receipts:
             receipt = receipts["run-method"]
             if receipt.get("error"):
@@ -102,8 +109,13 @@ class TransferModel(ReconcileModel):
             replacement, = remaining
             names[missing_slot] = replacement
         bindings = [{"slot": slot, "source": "upload", "name": name} for slot, name in names.items()]
+        output = SHORTAGES
+        if recovery:
+            output, = recovery["outstanding"]
+        elif task.get("answer_deliveries"):
+            output, = task["answer_deliveries"]["outstanding"]
         return complete(call("run-method", "run_saved_python", method_id=method["id"],
-                             revision=method["revision"], inputs=bindings, output_name=WORKBOOK))
+                             revision=method["revision"], inputs=bindings, output_name=output))
 
 
 @unittest.skipUnless(os.environ.get("WORK_AGENT_WORKBENCH") == "1" or importlib.util.find_spec("wasi_python"),
@@ -134,10 +146,26 @@ class PythonMethodWorkflowTests(unittest.TestCase):
                 self.fail(f"Timed out waiting for {status}: {history}")
             time.sleep(0.05)
 
-    def download(self, client, task):
-        response = client.get(task + "/artifacts/" + WORKBOOK, params={"revision": 1, "download": 1})
+    def download(self, client, task, name=WORKBOOK):
+        response = client.get(task + "/artifacts/" + name, params={"revision": 1, "download": 1})
         self.assertEqual(response.status_code, 200, response.text[:120])
         return response.content
+
+    def verify_reconciliation(self, raw, uploads, warehouse):
+        book = load_workbook(io.BytesIO(raw), read_only=True)
+        try:
+            rows = list(book["Summary"].rows)[1:]
+            self.assertEqual(len(rows), len(EXPECTED_SUMMARY))
+            self.assertEqual({r[0].value: tuple(c.value for c in r[1:]) for r in rows}, EXPECTED_SUMMARY)
+            self.assertTrue(all(r[0].data_type == "s" for r in rows))
+            evidence = []
+            for name, header in (("purchasing.csv", "ordered"), (warehouse, "received"),
+                                 ("corrections.csv", "adjustment")):
+                for number, row in enumerate(csv.DictReader(io.StringIO(uploads[name].decode())), 2):
+                    evidence.append((row["order_id"], f"{name}:{number}", int(row[header])))
+            self.assertCountEqual(list(book["Source rows"].values)[1:], evidence)
+        finally:
+            book.close()
 
     def test_embedded_source_total_rejects_otherwise_valid_new_delivery(self):
         # Negative control for the EC2 failure. Even after writing an XLSX, a
@@ -186,22 +214,9 @@ class PythonMethodWorkflowTests(unittest.TestCase):
             self.assertEqual(identity["step_id"], int(candidates.ids[0]))
             self.assertEqual({i["name"]: i["sha256"] for i in used["inputs"]},
                              {name: sha256(data).hexdigest() for name, data in uploads.items()})
-            raw = self.download(client, fresh)
+            raw = self.download(client, fresh, SHORTAGES)
             self.assertEqual(sha256(raw).hexdigest(), used["sha256"])
-            book = load_workbook(io.BytesIO(raw), read_only=True)
-            try:
-                rows = list(book["Summary"].rows)[1:]
-                self.assertEqual(len(rows), len(EXPECTED_SUMMARY))
-                self.assertEqual({r[0].value: tuple(c.value for c in r[1:]) for r in rows}, EXPECTED_SUMMARY)
-                self.assertTrue(all(r[0].data_type == "s" for r in rows))
-                evidence = []
-                for name, header in (("purchasing.csv", "ordered"), ("warehouse.csv", "received"),
-                                     ("corrections.csv", "adjustment")):
-                    for number, row in enumerate(csv.DictReader(io.StringIO(uploads[name].decode())), 2):
-                        evidence.append((row["order_id"], f"{name}:{number}", int(row[header])))
-                self.assertCountEqual(list(book["Source rows"].values)[1:], evidence)
-            finally:
-                book.close()
+            self.verify_reconciliation(raw, uploads, "warehouse.csv")
 
             # No correct receipt quantities are available in this assignment.
             bad = self.submit(client, FRESH_REQUEST, {**uploads, "warehouse.csv": b"order_id\n731\n"})
@@ -210,6 +225,32 @@ class PythonMethodWorkflowTests(unittest.TestCase):
             self.assertFalse(rejected["ok"])
             self.assertIn("received", rejected["error"])
             self.assertNotIn("staged", rejected)
-            self.assertEqual(client.get(bad + "/artifacts/" + WORKBOOK).status_code, 404)
+            self.assertEqual(blocked["deliveries"], [{"name": SHORTAGES, "saved": False}])
+            self.assertEqual(client.get(bad + "/artifacts/" + SHORTAGES).status_code, 404)
+
+            response = client.post(bad + "/answer", follow_redirects=False,
+                                   data={"request": ANSWER_REQUEST, "turn_id": blocked["turns"][-1]["id"]},
+                                   files={"files": (CORRECTED, uploads["warehouse.csv"], "text/csv")})
+            self.assertEqual(response.status_code, 303, response.text)
+            self.assertEqual(response.headers["location"], bad)
+            completed = self.wait_for(client, bad, "completed")
+            self.assertEqual([turn["kind"] for turn in completed["turns"]], ["initial", "answer"])
+            self.assertEqual(completed["deliveries"], [{"name": SHORTAGES, "saved": True}])
+            answer_receipts = tool_outputs(completed["turns"][-1]["steps"])
+            self.assertIn("error", answer_receipts["declare"])
+            replay = answer_receipts["run-method"]
+            self.assertEqual((replay["method"]["id"], replay["method"]["revision"]), (method_id, 1))
+            self.assertEqual(replay["staged"], SHORTAGES)
+            corrected = self.download(client, bad, SHORTAGES)
+            self.assertEqual(sha256(corrected).hexdigest(), replay["sha256"])
+            self.verify_reconciliation(corrected, {**uploads, CORRECTED: uploads["warehouse.csv"]}, CORRECTED)
+            self.assertEqual(client.get(bad + "/artifacts/" + SHORTAGES, params={"revision": 2}).status_code, 404)
+            self.assertEqual(client.get(bad + "/artifacts/" + ALIAS).status_code, 404)
+            corrected_page = client.get(bad + "/uploads/" + CORRECTED + "#L5")
+            self.assertIn('id="L5"', corrected_page.text)
+            self.assertIn("000731,8", corrected_page.text)
+            for name, expected in (("warehouse.csv", b"order_id\n731\n"), (CORRECTED, uploads["warehouse.csv"])):
+                evidence = client.get(bad + "/uploads/" + name, params={"download": 1})
+                self.assertEqual(evidence.content, expected)
             self.assertEqual(self.download(client, source), original)
-            self.assertEqual(self.download(client, fresh), raw)
+            self.assertEqual(self.download(client, fresh, SHORTAGES), raw)
