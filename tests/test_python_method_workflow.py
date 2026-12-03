@@ -19,7 +19,14 @@ from tests.quote_fixture import answer, call, tool_outputs
 from tests.test_saved_methods import complete, current_input
 from tests.test_workbench_workflow import EXAMPLE, ReconcileModel, REQUEST, SCRIPT, UPLOADS, WORKBOOK
 from work_agent.web import create_app
+from work_agent.workbench import execute
 
+
+SOURCE_CHECK = """\
+import csv
+with open('/inputs/orders.csv') as source:
+    assert sum(int(row['ordered']) for row in csv.DictReader(source)) == 21
+"""
 
 FRESH_REQUEST = "Which orders are still short? Save the workbook."
 METHOD = {
@@ -54,6 +61,11 @@ class TransferModel(ReconcileModel):
     def respond(self, history, tools, instructions, *, max_tool_calls):
         task = current_input(history)
         if task["request"] != FRESH_REQUEST:
+            outputs = tool_outputs(history)
+            if "declare" in outputs and "source-check" not in outputs:
+                # A one-off check of the first delivery must stay outside the published program.
+                return complete(call("source-check", "run_python", code=SOURCE_CHECK, output_name="",
+                                     inputs=[{"source": "upload", "name": "orders.csv"}]))
             return super().respond(history, tools, instructions, max_tool_calls=max_tool_calls)
         receipts = tool_outputs(history)
         if "read-method" not in receipts:
@@ -127,10 +139,23 @@ class PythonMethodWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:120])
         return response.content
 
+    def test_embedded_source_total_rejects_otherwise_valid_new_delivery(self):
+        # Negative control for the EC2 failure. Even after writing an XLSX, a
+        # stale assertion must fail the guest call rather than publish its bytes.
+        code = SCRIPT + SOURCE_CHECK
+        inputs = {name: (EXAMPLE / name).read_bytes() for name in UPLOADS}
+        self.assertTrue(execute(code, inputs, WORKBOOK).output)
+        inputs["orders.csv"] = (FRESH / "purchasing.csv").read_bytes()
+        with self.assertRaisesRegex(ValueError, "AssertionError"):
+            execute(code, inputs, WORKBOOK)
+
     def test_transfer_to_renamed_files_and_refuse_incompatible_schema(self):
         with self.session() as client:
             source = self.submit(client, REQUEST, {name: (EXAMPLE / name).read_bytes() for name in UPLOADS})
-            self.wait_for(client, source, "completed")
+            history = self.wait_for(client, source, "completed")
+            source_check = tool_outputs(history["turns"][-1]["steps"])["source-check"]
+            self.assertTrue(source_check["ok"], source_check)
+            self.assertNotIn("staged", source_check)
             original = self.download(client, source)
             form = client.get(source + "/save-method")
             candidates = ScriptChoices()
