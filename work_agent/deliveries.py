@@ -1,5 +1,7 @@
 """Named file obligations on an assignment turn and its continuations."""
 
+from .delivery_requests import explicit_outputs
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS delivery_files (
@@ -77,6 +79,12 @@ def inherit(db, previous, turn_id, recovery):
         SELECT ?,name,saved_revision FROM delivery_files WHERE turn_id=?""", (turn_id, previous))
     if recovery or is_recovery(db, previous):
         db.execute("INSERT INTO delivery_recoveries(turn_id) VALUES(?)", (turn_id,))
+
+
+def add_requested_outputs(db, turn_id, request, uploads, workbench_enabled):
+    names = explicit_outputs(request, uploads)
+    db.executemany("INSERT OR IGNORE INTO delivery_files(turn_id,name) VALUES(?,?)",
+                   ((turn_id, name) for name in names if workbench_enabled or not name.endswith(".xlsx")))
 
 
 def validate_writes(db, turn_id, names):

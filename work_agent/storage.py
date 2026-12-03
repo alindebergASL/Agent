@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
-from .delivery_requests import ARTIFACT_NAME, explicit_outputs
+from .delivery_requests import ARTIFACT_NAME
 from . import memory_context, method_scripts, project_notes
 from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
@@ -848,9 +848,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             answer = self._queue_turn(connection, task_id, request, "answer", sources)
             if deliveries.files(connection, answer) and not deliveries.is_recovery(connection, answer):
                 uploaded = {entry["name"] for entry in self._uploads(connection, task_id)}
-                names = explicit_outputs(request, uploaded)
-                connection.executemany("INSERT OR IGNORE INTO delivery_files(turn_id,name) VALUES(?,?)",
-                                       ((answer, name) for name in names if workbench_enabled or not name.endswith(".xlsx")))
+                deliveries.add_requested_outputs(connection, answer, request, uploaded, workbench_enabled)
             return answer
 
     def _queue_turn(
