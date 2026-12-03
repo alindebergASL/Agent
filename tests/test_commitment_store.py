@@ -58,6 +58,33 @@ class CommitmentStoreTests(unittest.TestCase):
         with self.assertRaises(RevisionConflict):
             self.store.save_commitment({"status":"done"}, item_id=item["id"], expected_revision=1)
 
+    def test_review_reopens_original_source_lines_and_request_after_restart(self):
+        dependency = "The agenda depends on this approval."
+        line = "Morgan delivered the slide. " + dependency
+        long_line = "x" * 1400 + " Approve the sizing slide. " + dependency + " y" * 1200
+        request = "Close Morgan's item. Then call the planner."
+        task, turn = self.running(request, {"handoff.txt": ("Other line.\n" + line + "\n" + long_line).encode()})
+        for title, number, excerpt in [("Close slide", 2, "Morgan delivered the slide."),
+                                       ("Approve slide", 3, "Approve the sizing slide.")]:
+            self.store.stage_commitment(task, turn, {"title": title}, source_file="handoff.txt",
+                                        source_line=number, source_excerpt=excerpt)
+        self.store.stage_commitment(task, turn, {"title": "Call planner"}, source_excerpt="call the planner")
+        self.store.complete(task, "Recorded.", turn_id=turn)
+        self.store.initialize()
+        snapshot = self.store.commitment_review_snapshot(20)
+        rows = snapshot["items"] + snapshot["changes"]
+        self.store.add_commitment_review_context(rows)
+        for item in rows:
+            if item["title"] == "Close slide":
+                self.assertEqual(item["source_context"], line)
+                self.assertEqual(item["evidence_text"], "Morgan delivered the slide.")
+            elif item["title"] == "Approve slide":
+                self.assertIn("Approve the sizing slide. " + dependency, item["source_context"])
+                self.assertLessEqual(len(item["source_context"]), 1000)
+            else:
+                self.assertEqual(item["source_context"], request)
+                self.assertEqual(item["evidence_text"], "call the planner")
+
     def test_user_request_evidence_and_changes_after_review_snapshot(self):
         task, turn = self.running("Put approving the agenda on my list.")
         with self.assertRaisesRegex(ValueError, "quote the current request"):

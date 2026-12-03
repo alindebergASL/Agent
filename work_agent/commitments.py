@@ -36,6 +36,31 @@ class CommitmentConflict(ValueError):
     pass
 
 
+def _add_user_field_revisions(db, entries):
+    # Each revision stores a complete row. Compare adjacent revisions so an agent
+    # updating status doesn't become the author of an unchanged manual deadline.
+    revisions = {}
+    for entry in entries:
+        revisions.setdefault(entry["id"], {})[entry["revision"]] = None
+    for item_id, wanted in revisions.items():
+        history = db.execute("""SELECT revision,author,title,owner,status,due_date FROM commitment_revisions
+                                WHERE id=? AND revision<=? ORDER BY revision""", (item_id, max(wanted)))
+        previous = {}
+        user_fields = {}
+        for row in history:
+            for field in FIELDS:
+                if row[field] != previous.get(field, ""):
+                    if row["author"] == "user":
+                        user_fields[field] = row["revision"]
+                    else:
+                        user_fields.pop(field, None)
+            if row["revision"] in wanted:
+                wanted[row["revision"]] = user_fields.copy()
+            previous = dict(row)
+    for entry in entries:
+        entry["user_field_revisions"] = revisions[entry["id"]][entry["revision"]]
+
+
 def _fields(values, creating):
     if not isinstance(values, dict) or not values or not values.keys() <= FIELDS.keys():
         raise ValueError("Supply commitment fields to save.")
@@ -167,7 +192,53 @@ def publish(db, turn_id):
                "agent", json.loads(row["source"]), row["source_key"])
 
 
+def _context_window(text, excerpt):
+    limit = 1000
+    if not text:
+        return excerpt
+    if len(text) <= limit:
+        return text
+    # Stored quotes over 500 characters end in an ellipsis. If the shortened
+    # prefix is ambiguous, keep the recorded quote instead of guessing a span.
+    needle = excerpt.removesuffix("…") if len(excerpt) == 500 else excerpt
+    start = text.find(needle)
+    if start < 0 or text.find(needle, start + 1) >= 0:
+        return excerpt
+    left = max(0, min(start - 200, len(text) - (limit - 2)))
+    right = left + limit - 2
+    return ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+
+
 class CommitmentStore:
+    def add_commitment_review_context(self, rows):
+        """Enrich the model's current page from the cited immutable sources."""
+        by_source = {}
+        for row in rows:
+            row["source_context"] = row["evidence_text"]
+            if row["source_task_id"]:
+                # Upload filenames are unique per task. A typed request belongs to one turn.
+                source = (row["source_task_id"], row["source_file"], None if row["source_file"] else row["source_turn_id"])
+                by_source.setdefault(source, []).append(row)
+
+        with self._connection() as db:
+            _add_user_field_revisions(db, rows)
+            for (task_id, filename, turn_id), entries in by_source.items():
+                if filename:
+                    raw = self.read_upload_text(task_id, filename)
+                    if raw is None:
+                        continue
+                    lines = raw.decode("utf-8").splitlines()
+                    for entry in entries:
+                        line = entry["source_line"]
+                        if 1 <= line <= len(lines):
+                            entry["source_context"] = _context_window(lines[line - 1], entry["evidence_text"])
+                else:
+                    request = db.execute("SELECT request FROM turns WHERE task_id=? AND id=?",
+                                         (task_id, turn_id)).fetchone()
+                    if request:
+                        for entry in entries:
+                            entry["source_context"] = _context_window(request[0], entry["evidence_text"])
+
     def commitments_snapshot(self):
         return self._commitments_snapshot(limit=None)
 

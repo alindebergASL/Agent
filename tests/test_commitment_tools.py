@@ -71,6 +71,38 @@ class CommitmentToolTests(TestCase):
         self.assertEqual(item["evidence_text"], request)
         self.assertEqual((item["source_task_id"], item["source_turn_id"]), (task_id, turn_id))
 
+    def test_review_tracks_manual_fields_through_unrelated_and_superseding_edits(self):
+        directory = self.enterContext(TemporaryDirectory())
+        store = Store(Path(directory))
+        store.initialize()
+        item = store.save_commitment({"title": "Send the summary", "due_date": "2026-12-09"})
+        store.save_commitment({"due_date": "2026-12-11"}, item_id=item["id"], expected_revision=1)
+
+        for revision, text, fields in ((2, "Alex will take over", {"owner": "Alex"}),
+                                       (3, "Deadline moved to December 14", {"due_date": "2026-12-14"})):
+            task = store.submit(text, {})
+            self.assertEqual(store.claim(), task)
+            turn = store.get_run(task)["turn_id"]
+            store.stage_commitment(task, turn, fields, item_id=item["id"], expected_revision=revision,
+                                   source_excerpt=text)
+            store.complete(task, "Updated.", turn_id=turn)
+        store.save_commitment({"due_date": ""}, item_id=item["id"], expected_revision=4)
+
+        review_id = store.start_commitment_review()
+        self.assertEqual(store.claim(), review_id)
+        turn = store.get_run(review_id)["turn_id"]
+        self.tools = CommitmentTools(store, review_id, turn, "2026-12-03", review=True)
+        self.run_turn([call("list", "read_commitments", offset=0)])
+        page = tool_outputs(self.records)["list"]
+        history = {row["revision"]: row for row in page["changes"]}
+        self.assertEqual(history[3]["author"], "agent")
+        self.assertEqual(history[3]["user_field_revisions"]["due_date"], 2)
+        self.assertNotIn("owner", history[3]["user_field_revisions"])
+        self.assertNotIn("due_date", history[4]["user_field_revisions"])
+        current, = page["items"]
+        self.assertEqual(current["due_date"], "")
+        self.assertEqual(current["user_field_revisions"]["due_date"], 5)
+
     def test_ordinary_list_pages_must_be_read_in_order(self):
         self.store.commitments_snapshot.return_value["items"] = [
             {"id": i+1, "revision": 2} for i in range(PAGE_SIZE + 1)]

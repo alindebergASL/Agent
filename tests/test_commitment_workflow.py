@@ -20,12 +20,14 @@ UPDATE_REQUEST = "Update my commitments from this follow-up."
 AGENDA = "Finalize the session agenda"
 SLIDE = "Deliver the sizing slide"
 APPROVAL = "Approve the delivered sizing slide"
+APPROVAL_QUOTE = "Andrew agreed to approve the delivered sizing slide."
+DEPENDENCY = "The agenda cannot be finalized until that approval."
 
 
-def stage(handle, filename, line, *, title=None, owner=None, status=None, due_date=None, item=None):
+def stage(handle, filename, line, *, title=None, owner=None, status=None, due_date=None, item=None, source_excerpt=""):
     return call(handle, "stage_commitment", title=title, owner=owner, status=status, due_date=due_date,
                 item_id=item["id"] if item else None, expected_revision=item["revision"] if item else None,
-                source_file=filename, source_line=line, source_excerpt="")
+                source_file=filename, source_line=line, source_excerpt=source_excerpt)
 
 
 class CommitmentModel:
@@ -53,11 +55,11 @@ class CommitmentModel:
                 if change_titles != {SLIDE, APPROVAL}:
                     raise AssertionError(f"Missing handoff in the review: {snapshot}")
                 approval = items[APPROVAL]
-                if "cannot be finalized until that approval" not in approval["evidence_text"]:
-                    raise AssertionError("Review did not receive the reason approval takes priority.")
+                agenda = items[AGENDA]
                 return complete(answer(
-                    f"Approve the sizing slide first. {approval['evidence_text']} "
-                    f"[Slide approval]({approval['item_url']})"
+                    f"Approve the sizing slide first. {approval['source_context']} "
+                    f"[Slide approval]({approval['item_url']}). "
+                    f"The [agenda]({agenda['item_url']}) is due {agenda['due_date']}."
                 ))
             return complete(answer(f"Finalize the session agenda. The sizing slide is with {items[SLIDE]['owner']}."))
 
@@ -78,7 +80,8 @@ class CommitmentModel:
         if "delivered" not in outputs:
             assert "Morgan delivered" in lines[1] and "until that approval" in lines[2]
             return complete(stage("delivered", filename, 2, item=items[SLIDE], status="done"),
-                            stage("approval", filename, 3, title=APPROVAL, owner="Andrew", status="open"))
+                            stage("approval", filename, 3, title=APPROVAL, owner="Andrew", status="open",
+                                  source_excerpt=APPROVAL_QUOTE))
         return complete(answer("Morgan delivered the slide. Andrew owns the approval."))
 
 
@@ -156,14 +159,25 @@ class CommitmentWorkflowTests(unittest.TestCase):
         with self.app() as restarted:
             self.assertEqual(self.items(), after_update)
             review = self.completed(restarted, restarted.post("/commitments/review", follow_redirects=False))
+            history = restarted.get(review + "/history").json()
+            snapshot = tool_outputs(history["turns"][-1]["steps"])["list"]
+            reviewed = {row["title"]: row for row in snapshot["items"]}
+            self.assertEqual(reviewed[APPROVAL]["evidence_text"], APPROVAL_QUOTE)
+            self.assertIn(DEPENDENCY, reviewed[APPROVAL]["source_context"])
+            self.assertIn("December 9", reviewed[AGENDA]["source_context"])
+            self.assertEqual(reviewed[AGENDA]["due_date"], "2026-12-11")
+            self.assertEqual(reviewed[AGENDA]["user_field_revisions"]["due_date"], edited[AGENDA]["revision"])
             brief = restarted.get(review).text
             self.assertIn("Approve the sizing slide first", brief)
+            self.assertIn(DEPENDENCY, brief)
+            self.assertIn("2026-12-11", brief)
             approval_page = f"/commitments/{after_update[APPROVAL]['id']}"
             anchor = f"revision-{after_update[APPROVAL]['revision']}"
             self.assertIn(f'href="{approval_page}#{anchor}"', brief)
             detail = restarted.get(approval_page).text
             self.assertIn(f'id="{anchor}"', detail)
             self.assertIn(APPROVAL, detail)
+            self.assert_source(restarted, after_update[APPROVAL]["id"], update_task, update, 3)
             self.assertEqual(self.items(), after_update)
 
 
