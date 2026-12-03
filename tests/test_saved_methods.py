@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import re
 import tempfile
 import time
@@ -8,10 +9,12 @@ import unittest
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from tests.quote_fixture import QUOTE_UPLOADS, REQUESTS, QuoteModel, answer, call, tool_outputs
+from work_agent.storage import Store
 from work_agent.web import create_app
 
 
@@ -115,6 +118,55 @@ class SavedMethodTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.data = Path(directory)
+
+    def test_script_preview_escapes_source_and_preserves_selection_on_form_error(self):
+        script = {
+            "step_id": 4, "output_name": "totals.csv", "output_revision": 1,
+            "code": 'print("</code><script>")', "inputs": [{"name": "costs.csv", "columns": ["id", "<cost>"]}],
+            "sha256": "a" * 64,
+        }
+        with TestClient(create_app(data_dir=self.data)) as client:
+            store = Store(self.data)
+            task = store.submit("Calculate totals.", {})
+            store.claim()
+            store.complete(task, "Finished.")
+            url = f"/tasks/{task}/save-method"
+            with patch.object(Store, "python_method_candidates", return_value=[script]):
+                page = client.get(url)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn('name="python_step_id" value="" checked', page.text)
+                draft = client.post(url, data={**METHOD, "scope": "", "python_step_id": "4"})
+            self.assertEqual(draft.status_code, 400)
+            self.assertIn('name="python_step_id" value="4" checked', draft.text)
+            self.assertIn(METHOD["procedure"], draft.text)
+            self.assertIn("&lt;/code&gt;&lt;script&gt;", draft.text)
+            self.assertIn("id, &lt;cost&gt;", draft.text)
+            self.assertNotIn("</code><script>", draft.text)
+            self.assertEqual(store.list_methods(), [])
+
+    def test_text_only_method_form_rejects_invalid_script_and_saves_without_workbench(self):
+        self.enterContext(patch.dict(os.environ, {"WORK_AGENT_WORKBENCH": "0"}))
+        with TestClient(create_app(data_dir=self.data)) as client:
+            store = Store(self.data)
+            task = store.submit("Compare these quotes.", {})
+            store.claim()
+            store.complete(task, "Finished.")
+            url = f"/tasks/{task}/save-method"
+            page = client.get(url)
+            self.assertEqual(page.status_code, 200)
+            self.assertNotIn('name="python_step_id"', page.text)
+            for value in ("missing", "9999"):
+                with self.subTest(value=value):
+                    fields = {**METHOD, "python_step_id": value}
+                    rejected = client.post(url, files={k: (None, v) for k, v in fields.items()})
+                    self.assertEqual(rejected.status_code, 400)
+                    self.assertIn(METHOD["title"], rejected.text)
+                    self.assertEqual(store.list_methods(), [])
+            saved = client.post(url, files={k: (None, v) for k, v in METHOD.items()})
+            self.assertEqual(saved.status_code, 200)
+            self.assertIn(METHOD["procedure"], saved.text)
+            self.assertNotIn("Inspect script and inputs", saved.text)
+            self.assertEqual(len(store.list_methods()), 1)
 
     def submit(self, client, request, quotes=None):
         files = [("files", (name, content, "text/csv")) for name, content in (quotes or {}).items()]

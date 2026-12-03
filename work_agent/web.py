@@ -76,11 +76,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                 yield
 
         def read_workbench_input(source, key):
-            if source == "upload":
-                return store.read_upload(task_id, key)
-            if source == "saved":
-                return store.read_run_artifact(task_id, turn_id, key, original=True)
-            return store.read_prior_artifact(task_id, key)
+            return store.read_workbench_input(task_id, turn_id, source, key)
 
         try:
             uploads = store.read_uploads(task_id)
@@ -592,7 +588,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
 
     def render_method_form(
         request, source_task_id, *, method_id=None, values=None, error=None, status_code=200,
-        expected_revision=None, current=None, removed=False,
+        expected_revision=None, current=None, removed=False, python_step_id=None,
     ):
         return templates.TemplateResponse(
             request=request,
@@ -606,24 +602,29 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
                 "expected_revision": expected_revision,
                 "current": current,
                 "removed": removed,
+                "scripts": store.python_method_candidates(source_task_id) if method_id is None else [],
+                "python_step_id": python_step_id,
             },
             status_code=status_code,
         )
 
-    def method_revision(form):
-        revision = form.get("expected_revision", "")
-        if not isinstance(revision, str) or not revision.isascii() or not revision.isdigit() or len(revision) > 19:
-            raise HTTPException(400, "Open the current method before changing it.")
-        number = int(revision)
+    def method_form_number(value, error):
+        if not isinstance(value, str) or not value.isascii() or not value.isdigit() or len(value) > 19:
+            raise HTTPException(400, error)
+        number = int(value)
         if not 1 <= number <= MAX_RECORD_NUMBER:
-            raise HTTPException(400, "Invalid method revision.")
+            raise HTTPException(400, error)
         return number
+
+    def method_revision(form):
+        return method_form_number(form.get("expected_revision"), "Open the current method before changing it.")
 
     async def submit_method(request, source_task_id=None, *, method_id=None):
         check_form_origin(request)
         check_form_size(request, sum(METHOD_FIELD_LIMITS.values()) * 12 + 1024)
         values = {}
         expected_revision = None
+        python_step_id = None
         try:
             async with request.form(
                 max_files=0, max_fields=len(METHOD_FIELD_LIMITS) + 1, max_part_size=max(METHOD_FIELD_LIMITS.values()) * 4,
@@ -635,8 +636,14 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
                     values[field] = value
                 if method_id is not None:
                     expected_revision = method_revision(form)
+                    if "python_step_id" in form:
+                        raise ValueError("Choose an attached script when creating a method.")
+                elif form.get("python_step_id"):
+                    python_step_id = method_form_number(form["python_step_id"], "Choose a script from this assignment.")
             if method_id is None:
-                method_id = await asyncio.to_thread(store.save_method, source_task_id, **values)
+                method_id = await asyncio.to_thread(
+                    store.save_method, source_task_id, **values, python_step_id=python_step_id,
+                )
             else:
                 await asyncio.to_thread(store.update_method, method_id, expected_revision=expected_revision, **values)
         except (RevisionConflict, KeyError):
@@ -655,9 +662,10 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             )
         except (HTTPException, ValueError) as exc:
             error = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return render_method_form(
-                request, source_task_id, method_id=method_id, values=values, expected_revision=expected_revision,
-                error=error, status_code=400,
+            return await asyncio.to_thread(
+                render_method_form, request, source_task_id, method_id=method_id,
+                values=values, expected_revision=expected_revision,
+                error=error, status_code=400, python_step_id=python_step_id,
             )
         return RedirectResponse(request.url_for("method_detail", method_id=method_id), status_code=303)
 

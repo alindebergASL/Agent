@@ -6,6 +6,16 @@ Each turn initially receives up to three ranked method summaries within an appro
 
 The evidence and source assignment stay accessible from the method page. The search index backfills existing methods and tracks edits, agent publications and removals transactionally.
 
+## Reuse a Python calculation
+
+After checking a generated file, save its method from the completed assignment. Select the successful Python call that produced the published revision. Check that the code calculates from its inputs and that its assumptions apply to future work. The attachment keeps the script, input expectations, and source revision. A successful run on one set of files still requires checking the method's fit on the next set.
+
+In a new assignment, the model can retrieve the matching method and bind each expected input to a file in the current task. Python runs in the existing workbench. The method receipt identifies the selected method revision and the new input files. CSV rows and filenames can change. Column names and their order must match the captured header because a saved program may read columns by position. A mismatch returns an error before the method can stage a deliverable.
+
+When a filename changes, the workbench binds complete filename or mounted-path literals in the recorded Python source to the new filenames. The guest sees the new filenames, including when the script writes a row citation. A script that builds a filename dynamically may require a fresh program for renamed inputs. The original script is available for inspection on the method page.
+
+The [workbook example](../examples/workbench/README.md) uses two batches that can be submitted minutes apart. Recreate the trial container between batches to exercise persistence. Run the incomplete-input check in a separate assignment and inspect the history of each. Any longer scheduled trial can run independently.
+
 ## Paired decision evaluation
 
 The historical experiment compares the recent-eight policy and scope-based selection on the same requests, source bytes, method corpus, model instructions, tools and application worker. Both arms retain their original byte-only pagination so only the selector changes. Each arm uses a temporary database. Trials alternate policy order. The target purchasing and release procedures are both older than the eight newest entries. A recent ocean freight method provides a plausible but out-of-scope match.

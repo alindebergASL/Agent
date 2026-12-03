@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import ast
 import hashlib
 import unittest
 from unittest.mock import Mock
@@ -31,6 +32,111 @@ class WorkbenchRunnerTests(unittest.TestCase):
         request = options.pop("request", "Review my files")
         run_assignment(self.model, request, uploads, Mock(), Mock(), records.append, **options)
         return tool_outputs(records)
+
+    def run_method(self, *responses, code="print('orders.csv')", method_inputs=None, **kwargs):
+        script = {
+            "code": code, "sha256": hashlib.sha256(code.encode()).hexdigest(),
+            "inputs": method_inputs if method_inputs is not None else [{"name": "orders.csv", "columns": ["id", "qty"]}],
+            "output_name": "report.csv", "turn_id": "original-turn", "call_id": "original-call", "step_id": 12,
+        }
+        method = {"id": 7, "revision": 2, "source_task_id": "original-task", "title": "Order totals",
+                  "scope": "Order CSVs", "procedure": "Read the current order data.", "python": script}
+        return self.run_turn(*responses, method_index=[method], read_method=lambda _: method, **kwargs)
+
+    def test_replay_only_runs_the_retrieved_revision_on_explicit_new_bindings(self):
+        actual = "current's orders.csv"
+        raw = b"id,qty\n42,7\n"
+        self.read.return_value = raw
+        self.execute.return_value = WorkbenchResult("", "", b"results")
+        code = "print('orders.csv', b'/inputs/orders.csv', '/outputs/report.csv')"
+        args = {"method_id": 7, "revision": 2, "output_name": "new.csv",
+                "inputs": [{"slot": "orders.csv", "source": "upload", "name": actual}]}
+        hosted = {**call("hosted", "run_saved_python", **args), "caller": {"type": "program", "caller_id": "p"}}
+        outputs = self.run_method(
+            [call("first", "run_saved_python", **args), call("read", "read_method", method_id=7),
+             call("same", "run_saved_python", **args)],
+            [call("revision", "run_saved_python", **{**args, "revision": 1}), hosted,
+             call("unbound", "run_saved_python", **{**args, "inputs": []}),
+             call("extra", "run_saved_python", **args, code="print(2)"),
+             call("ok", "run_saved_python", **args)],
+            code=code, uploads={actual: "projection"},
+        )
+        self.assertEqual(set(outputs["read"]["python"]), {"inputs", "output_name", "sha256"})
+        for handle in ("first", "same", "revision", "hosted", "unbound", "extra"):
+            self.assertIn("error", outputs[handle], handle)
+        self.read.assert_called_once_with("upload", actual)
+        self.execute.assert_called_once()
+        bound, files, output = self.execute.call_args.args
+        self.assertEqual({n.value for n in ast.walk(ast.parse(bound)) if isinstance(n, ast.Constant)},
+                         {actual, ("/inputs/" + actual).encode(), "/outputs/new.csv"})
+        self.assertEqual((files, output), ({actual: raw}, "new.csv"))
+        self.stage.assert_called_once_with("new.csv", b"results")
+        receipt = outputs["ok"]
+        self.assertEqual(receipt["method"], {
+            "id": 7, "revision": 2, "source_task_id": "original-task", "turn_id": "original-turn",
+            "call_id": "original-call", "step_id": 12, "sha256": hashlib.sha256(code.encode()).hexdigest(),
+        })
+        self.assertEqual(receipt["bound_sha256"], hashlib.sha256(bound.encode()).hexdigest())
+        self.assertEqual(receipt["inputs"], [{"slot": "orders.csv", "source": "upload", "name": actual,
+                         "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}])
+
+    def test_replay_checks_ordered_headers_before_running_positional_code(self):
+        data = {"missing.csv": b"id\n3\n", "extra.csv": b"id,qty,remark\n3,7,x\n",
+                "reordered.csv": b"qty,id\n7,3\n", "duplicate.csv": b"id,qty,qty\n3,7,9\n"}
+        self.read.side_effect = lambda source, key: data[key]
+        outputs = self.run_method(
+            [call("read", "read_method", method_id=7)],
+            [call(name, "run_saved_python", method_id=7, revision=2, output_name="report.csv",
+                  inputs=[{"slot": "orders.csv", "source": "upload", "name": name}]) for name in data],
+            uploads=dict.fromkeys(data, "projection"),
+            code="import csv\nfor row in csv.reader(open('/inputs/orders.csv')):\n    print(row[1])",
+        )
+        self.assertIn("qty", outputs["missing.csv"]["error"])
+        for name in ("extra.csv", "reordered.csv"):
+            self.assertIn("original order", outputs[name]["error"])
+        self.assertIn("distinct", outputs["duplicate.csv"]["error"])
+        self.execute.assert_not_called()
+        self.stage.assert_not_called()
+
+    def test_replay_requires_one_to_one_bindings_and_preserves_mount_order(self):
+        names = ["first.txt", "second.txt"]
+        first, second = [{"slot": name, "source": "upload", "name": name} for name in names]
+        self.execute.return_value = WorkbenchResult("", "", b"rows")
+        def run(handle, inputs):
+            return call(handle, "run_saved_python", method_id=7, revision=2, output_name="report.csv", inputs=inputs)
+
+        outputs = self.run_method(
+            [call("read", "read_method", method_id=7)],
+            [run("repeat-slot", [first, first]), run("repeat-name", [first, {**second, "name": first["name"]}]),
+             run("reversed", [second, first])],
+            code="print(__import__('os').listdir('/inputs'))", method_inputs=[{"name": name} for name in names],
+            uploads=dict.fromkeys(names, "projection"),
+        )
+        self.assertIn("exactly once", outputs["repeat-slot"]["error"])
+        self.assertIn("Two selections", outputs["repeat-name"]["error"])
+        self.assertTrue(outputs["reversed"]["ok"])
+        self.execute.assert_called_once()
+        self.assertEqual(list(self.execute.call_args.args[1]), names)
+
+    def test_replay_rejects_embedded_or_unbound_renamed_paths_and_preserves_identity_program(self):
+        self.read.return_value = b"id,qty\n3,7\n"
+        self.execute.return_value = WorkbenchResult("", "", b"rows")
+        for code in ("print('orders.csv', 'orders.csv:5')", "print(sorted(__import__('os').listdir('/inputs')))"):
+            with self.subTest(code=code):
+                outputs = self.run_method(
+                    [call("read", "read_method", method_id=7)],
+                    [call(name, "run_saved_python", method_id=7, revision=2, output_name="report.csv",
+                          inputs=[{"slot": "orders.csv", "source": "upload", "name": name}])
+                     for name in ("renamed.csv", "orders.csv")],
+                    code=code, uploads={"renamed.csv": "projection", "orders.csv": "projection"},
+                )
+                self.assertIn("Cannot bind", outputs["renamed.csv"]["error"])
+                self.assertTrue(outputs["orders.csv"]["ok"])
+                self.assertEqual(outputs["orders.csv"]["bound_sha256"], hashlib.sha256(code.encode()).hexdigest())
+                self.execute.assert_called_once_with(code, {"orders.csv": self.read.return_value}, "report.csv")
+                self.stage.assert_called_once_with("report.csv", b"rows")
+                self.execute.reset_mock()
+                self.stage.reset_mock()
 
     def test_preserves_input_identities_and_refuses_ambiguous_names(self):
         pins = [{"reference_id": n, "source_task_id": f"source{n}", "revision": 3, "name": name}
