@@ -31,7 +31,7 @@
     <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{% if task.evidence_wait %}Waiting for evidence{% elif waiting %}Waiting for your input{% else %}{{ task.status | capitalize }}{% endif %}</span>
   </div>
   {% for turn in task.turns %}
-  <div class="turn" data-turn-id="{{ turn.id }}" data-turn-status="{{ turn.status }}" data-turn-kind="{{ turn.kind }}">
+  <div class="turn" id="turn-{{ turn.id }}" data-turn-id="{{ turn.id }}" data-turn-status="{{ turn.status }}" data-turn-kind="{{ turn.kind }}">
     <div class="heading">
       <h2>{% if turn.evidence_watch_id %}<a href="{{ url_for('watch_detail', watch_id=turn.evidence_watch_id) }}">Source update</a>{% else %}{{ {"initial": "Original request", "follow-up": "Follow-up", "correction": "Correction", "continuation": "Continuation", "answer": "Your answer"}.get(turn.kind, "Request") }}{% endif %}</h2>
       {% if not loop.last %}<span class="status" data-state="{{ turn.status }}">{{ "Asked for input" if turn.status == "waiting" else turn.status | capitalize }}</span>{% endif %}

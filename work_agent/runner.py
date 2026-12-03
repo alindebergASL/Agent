@@ -15,7 +15,7 @@ from .methods import method_page
 from .artifact_preview import ARTIFACT_NAME
 from .delivery_requests import explicit_outputs
 from .calculation_evidence import CONDITION_PROPERTIES, INPUT_PROPERTIES, calculate_with_evidence, range_values
-from . import cited_evidence, evidence_changes, memory_context, note_tools
+from . import commitment_tools, cited_evidence, evidence_changes, memory_context, note_tools
 from . import repair_proposals, watch_assessment, workbench_tool
 from .research import WEB_SEARCH_TOOL, web_search_observations
 from .workbench import WorkbenchResult
@@ -422,6 +422,7 @@ def _repair_proposal_tool(call_ids):
     )
 
 
+READ_COMMITMENTS, STAGE_COMMITMENT = commitment_tools.schemas(_tool)
 NOTE_TOOLS = note_tools.schemas(_tool)
 READ_CITED = _tool(
     "read_cited_evidence", "Open an exact workspace source URL returned by a project note, evidence "
@@ -464,7 +465,7 @@ SEARCH_PDF_PAGES = _tool(
     {"source": PDF_SOURCE, "query": {"type": "string", "description": "Specific words to find."},
      "offset": {"type": "integer", "description": "Use 0 initially or a returned next_offset."}},
 )
-TOOL_NAMES = NOTE_TOOL_NAMES | {"stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
+TOOL_NAMES = NOTE_TOOL_NAMES | {"read_commitments", "stage_commitment", "stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
                                 "observe_watch_subject", "search_watch_findings", "wait_for_evidence",
                                 "declare_deliverables", "run_python", "run_saved_python"} | {
     tool["name"] for tool in (*TOOLS, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
@@ -863,6 +864,7 @@ def run_assignment(
     read_method: Callable[[int], dict | None] | None = None,
     stage_method: Callable[[str, str, str, str], None] | None = None,
     project_note_store=None,
+    commitments: commitment_tools.CommitmentTools | None = None,
     task_id: str | None = None,
     stage_project_note=None,
     stage_repair_proposal: Callable[..., dict] | None = None,
@@ -967,6 +969,8 @@ def run_assignment(
     if "next_method_offset" in first_method_page:
         available_offsets.add(first_method_page["next_method_offset"])
         tools.append(LIST_MORE_METHODS)
+    if commitments:
+        tools.extend((READ_COMMITMENTS, STAGE_COMMITMENT))
     if stage_method is not None:
         tools.append(STAGE_RECOVERY_METHOD)
 
@@ -1060,6 +1064,10 @@ def run_assignment(
         instructions += SAVED_WORK_INSTRUCTIONS
     if connected_names or warnings:
         instructions += CONNECTED_SOURCE_INSTRUCTIONS
+
+    review = commitments is not None and commitments.review
+    if commitments:
+        instructions = commitment_tools.REVIEW_INSTRUCTIONS if review else instructions + commitment_tools.INSTRUCTIONS
 
     retrieved_scripts = {}
 
@@ -1263,7 +1271,7 @@ def run_assignment(
         if repair_evidence:
             offered_tools = [*offered_tools, _repair_proposal_tool(repair_evidence)]
         response = model.respond(
-            history, offered_tools, instructions + FINAL_RESPONSE_INSTRUCTIONS if finalizing else instructions,
+            history, [READ_COMMITMENTS] if review else offered_tools, instructions + FINAL_RESPONSE_INSTRUCTIONS if finalizing else instructions,
             max_tool_calls=0 if finalizing else remaining_calls,
         )
         record({"type": "response", "response": response})
@@ -1303,10 +1311,19 @@ def run_assignment(
         if remaining_calls < 0:
             raise AssignmentError("The assignment reached its tool call limit.")
 
+        if review and any(call.get("name") != "read_commitments" for call in calls):
+            raise AssignmentError("A commitment review can only read the shared list.")
         if not calls:
             answer = "\n".join(
                 part["text"] for part in final_content if part["type"] == "output_text"
             ).strip()
+            if answer and review and not commitments.complete_read:
+                if requested_verification or finalizing:
+                    raise AssignmentError("The review did not read the commitment snapshot.")
+                history.append({"type": "message", "role": "developer", "content":
+                                "Read the current commitment review at offset zero before reporting."})
+                requested_verification = True
+                continue
             if answer and (watch or unread_answer_sources):
                 if requested_verification or finalizing:
                     if watch:
@@ -1370,6 +1387,8 @@ def run_assignment(
                                             remember_reference if pin_saved_work is not None else None, _revision_page)
 
         def dispatch(call, connected_read=None):
+            if call.get("name") in {"read_commitments", "stage_commitment"} and commitments:
+                return commitments.dispatch(call, history[:delivered], source_lines, request)
             if call.get("name") == "run_saved_python" and not available_scripts:
                 return {"error_kind": "undispatched", "error": "First retrieve an executable Python method "
                         "with read_method in a workbench-enabled turn."}
