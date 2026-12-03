@@ -141,6 +141,8 @@ When the agent needs a missing fact, source, or decision to finish, the assignme
 
 For example, upload a unit price and ask for a firm delivered total when only you know the freight charge. When asked, attach the freight terms. The finished calculation and both sources are available in the same assignment.
 
+When a waiting assignment already lists outstanding files, answering with new evidence keeps those filenames. To request an additional file in your answer, name it explicitly, for example “Also save audit.csv.” A follow-up after completion can start a new set of deliverables.
+
 ### Finish when a connected source has the answer
 
 You can ask Agent to wait for a specific update from a connected read-only tool. For example, “When purchasing posts freight for quote A-01, finish this comparison and save the recommendation.” If the rate is missing, the assignment can create a watch that checks the source immediately and every 15 minutes. When a check finds the requested evidence, the worker queues an answer on the original assignment with a link to the captured source record. You can also answer the question yourself or stop the watch.

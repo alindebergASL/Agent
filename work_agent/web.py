@@ -128,6 +128,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                         evidence_answer=run.get("evidence_answer"),
                         expect_files=lambda names: store.expect_files(task_id, names, turn_id=turn_id),
                         delivery_recovery=run.get("delivery_recovery"),
+                        answer_deliveries=run.get("answer_deliveries"),
                         execute_python=workbench.execute if workbench_enabled else None,
                         read_workbench_input=read_workbench_input,
                         stage_workbench_output=lambda name, raw: store.stage_workbench_output(
@@ -481,7 +482,8 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             return render_assignment(request, task_id, draft=draft, reply_to=expected, error=error, status_code=400)
         try:
             if answering:
-                await asyncio.to_thread(store.answer, task_id, expected, prompt, uploads)
+                await asyncio.to_thread(store.answer, task_id, expected, prompt, uploads,
+                                        workbench_enabled=workbench_enabled)
             else:
                 await asyncio.to_thread(store.follow_up, task_id, prompt, uploads)
         except KeyError:

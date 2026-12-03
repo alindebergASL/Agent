@@ -43,9 +43,31 @@ def is_recovery(db, turn_id):
 def recovery_context(db, turn_id):
     if not is_recovery(db, turn_id):
         return None
+    return _targets(db, turn_id)
+
+
+def _targets(db, turn_id):
     entries = files(db, turn_id)
     return {"outstanding": [item["name"] for item in entries if not item["saved"]],
             "saved": [item["name"] for item in entries if item["saved"]]}
+
+
+def answer_context(db, turn_id):
+    # A Continue retries its source turn. An answer is bound only when the
+    # turn asking the question already identified the expected deliverables.
+    inherited = db.execute("""
+        WITH origin AS (
+            SELECT id,task_id,kind FROM turns
+            WHERE task_id=(SELECT task_id FROM turns WHERE id=?)
+              AND id<=? AND kind!='continuation' ORDER BY id DESC LIMIT 1
+        )
+        SELECT 1 FROM origin WHERE kind='answer' AND EXISTS (
+            SELECT 1 FROM delivery_files WHERE turn_id=(
+                SELECT MAX(id) FROM turns WHERE task_id=origin.task_id AND id<origin.id
+            )
+        )
+    """, (turn_id, turn_id)).fetchone()
+    return _targets(db, turn_id) if inherited else None
 
 
 def inherit(db, previous, turn_id, recovery):
@@ -58,11 +80,11 @@ def inherit(db, previous, turn_id, recovery):
 
 
 def validate_writes(db, turn_id, names):
-    recovery = recovery_context(db, turn_id)
-    if recovery is not None:
+    targets = recovery_context(db, turn_id) or answer_context(db, turn_id)
+    if targets is not None:
         for name in names:
-            if name not in recovery["outstanding"]:
-                raise ValueError(f"Only outstanding files can be written during delivery recovery: {name}.")
+            if name not in targets["outstanding"]:
+                raise ValueError(f"Write only an outstanding deliverable from the existing list: {targets['outstanding']}.")
 
 
 def record_publication(db, task_id, turn_id):

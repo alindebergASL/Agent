@@ -100,3 +100,46 @@ class DeliveryStoreTests(unittest.TestCase):
         self.store.complete(self.task, "Returning to the original work.")
         self.claim()
         self.assertEqual(self.store.get_run(self.task)["delivery_recovery"]["outstanding"], ["receiving.csv"])
+
+    def test_answer_cannot_introduce_an_alias_by_declaration_or_direct_write(self):
+        self.store.expect_files(self.task, ["receiving.csv"], turn_id=self.turn)
+        self.store.wait_for_input(self.task, "Which location?", turn_id=self.turn)
+        self.store.answer(self.task, self.turn, "North")
+        turn = self.claim()
+        with self.assertRaises(ValueError):
+            self.store.expect_files(self.task, ["receiving.csv", "deliveries.csv"], turn_id=turn)
+        for stage in (lambda: self.store.stage(self.task, "deliveries.csv", "qty\n43", turn_id=turn),
+                      lambda: self.store.stage_workbench_output(self.task, "deliveries.csv", b"qty\n43", turn_id=turn)):
+            with self.assertRaises(ValueError):
+                stage()
+        self.store.stage(self.task, "receiving.csv", "qty\n43", turn_id=turn)
+        self.store.complete(self.task, "Done.", turn_id=turn)
+        self.assertEqual(self.store.get_task(self.task)["deliveries"], [{"name": "receiving.csv", "saved": True}])
+        self.assertIsNone(self.store.claim())
+
+    def test_answer_can_explicitly_add_an_output_to_existing_obligations(self):
+        self.store.expect_files(self.task, ["receiving.csv"], turn_id=self.turn)
+        self.store.wait_for_input(self.task, "Which location?", turn_id=self.turn)
+        self.store.answer(self.task, self.turn, "North. Also save location.md. Save ignored.xlsx.")
+        turn = self.claim()
+        expected = {"saved": [], "outstanding": ["location.md", "receiving.csv"]}
+        self.assertEqual(self.store.get_run(self.task)["answer_deliveries"], expected)
+        self.store.initialize()
+        self.store.continue_turn(self.task, turn)
+        turn = self.claim()
+        self.assertEqual(self.store.get_run(self.task)["answer_deliveries"], expected)
+        self.assertIsNone(self.store.get_run(self.task)["delivery_recovery"])
+        with self.assertRaises(ValueError):
+            self.store.expect_files(self.task, ["extra.md"], turn_id=turn)
+        self.store.stage(self.task, "receiving.csv", "qty\n43", turn_id=turn)
+        self.store.stage(self.task, "location.md", "North", turn_id=turn)
+        self.store.complete(self.task, "Done.", turn_id=turn)
+        self.assertIsNone(self.store.claim())
+
+    def test_answer_without_an_inherited_manifest_can_declare_outputs(self):
+        self.store.wait_for_input(self.task, "What format should I use?", turn_id=self.turn)
+        self.store.answer(self.task, self.turn, "A receiving spreadsheet and a note.")
+        turn = self.claim()
+        self.store.expect_files(self.task, ["receiving.xlsx", "summary.md"], turn_id=turn)
+        self.assertEqual([f["name"] for f in self.store.get_task(self.task)["deliveries"]],
+                         ["receiving.xlsx", "summary.md"])

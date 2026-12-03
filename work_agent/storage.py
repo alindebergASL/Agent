@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
-from .delivery_requests import ARTIFACT_NAME
+from .delivery_requests import ARTIFACT_NAME, explicit_outputs
 from . import memory_context, method_scripts, project_notes
 from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
@@ -833,6 +833,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
 
     def answer(
         self, task_id: str, expected_turn_id: int, request: str, uploads: dict[str, bytes] | None = None,
+        *, workbench_enabled: bool = False,
     ) -> int:
         request = request.strip()
         if not request:
@@ -844,7 +845,13 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             if turn["status"] != "waiting":
                 raise ValueError("This assignment is no longer waiting for an answer.")
             evidence_waits.cancel(connection, turn["id"])
-            return self._queue_turn(connection, task_id, request, "answer", sources)
+            answer = self._queue_turn(connection, task_id, request, "answer", sources)
+            if deliveries.files(connection, answer) and not deliveries.is_recovery(connection, answer):
+                uploaded = {entry["name"] for entry in self._uploads(connection, task_id)}
+                names = explicit_outputs(request, uploaded)
+                connection.executemany("INSERT OR IGNORE INTO delivery_files(turn_id,name) VALUES(?,?)",
+                                       ((answer, name) for name in names if workbench_enabled or not name.endswith(".xlsx")))
+            return answer
 
     def _queue_turn(
         self, connection: sqlite3.Connection, task_id: str, request: str,
@@ -1002,6 +1009,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 "watch": watches.context(connection, task_id),
                 "evidence_answer": evidence_answer,
                 "delivery_recovery": deliveries.recovery_context(connection, active["id"]),
+                "answer_deliveries": deliveries.answer_context(connection, active["id"]),
                 "watch_finding": watches.reassessment_context(connection, request_turn_id),
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
                 "artifacts": {
@@ -1157,6 +1165,9 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 raise ValueError("Finish the outstanding files already declared for this assignment.")
             if connection.execute("SELECT 1 FROM watch_checks WHERE task_id=?", (task_id,)).fetchone():
                 raise ValueError("A watch check cannot declare file deliverables.")
+            inherited = deliveries.answer_context(connection, active)
+            if inherited and not set(names).issubset(inherited["outstanding"] + inherited["saved"]):
+                raise ValueError(f"Use the filenames already declared for this answer: {inherited['outstanding']}.")
             connection.executemany("INSERT OR IGNORE INTO delivery_files(turn_id,name) VALUES(?,?)",
                                    ((active, name) for name in names))
             return {"expected_files": [entry["name"] for entry in deliveries.files(connection, active)]}
