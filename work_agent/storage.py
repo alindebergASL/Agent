@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .methods import initialize_method_search, ranked_methods
 from .delivery_requests import ARTIFACT_NAME
-from . import memory_context, method_scripts, project_notes
+from . import commitments, memory_context, method_scripts, project_notes
 from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
 from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
 from .scheduling import latest_occurrence, next_occurrence, parse_schedule_time, scheduled_request
@@ -175,8 +175,8 @@ class InactiveTurn(RuntimeError):
     """The worker's turn is no longer the active running turn."""
 
 
-class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore, watches.WatchStore,
-            repair_proposals.RepairProposalStore):
+class Store(commitments.CommitmentStore, project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore,
+            watches.WatchStore, repair_proposals.RepairProposalStore):
     def __init__(self, root: Path):
         self.root = Path(root)
 
@@ -201,7 +201,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
             if version < SCHEMA_VERSION:
                 self._upgrade_turn_schema(connection)
             schema = SCHEMA + project_notes.SCHEMA + evidence_changes.SCHEMA + watches.SCHEMA + evidence_waits.SCHEMA + repair_proposals.SCHEMA
-            schema += deliveries.SCHEMA
+            schema += deliveries.SCHEMA + commitments.SCHEMA
             for statement in schema.split(";"):
                 if statement.strip():
                     connection.execute(statement)
@@ -279,7 +279,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                                (SELECT id FROM turns WHERE status='interrupted')""")
             connection.execute("""DELETE FROM repair_proposals WHERE published=0 AND turn_id IN
                                (SELECT id FROM turns WHERE status='interrupted')""")
-            for table in ("staged_artifacts", "staged_methods", "staged_project_notes", "staged_watch_assessments"):
+            for table in ("staged_artifacts", "staged_methods", "staged_project_notes",
+                          "staged_watch_assessments", "staged_commitments"):
                 connection.execute(
                     f"DELETE FROM {table} WHERE turn_id IN (SELECT id FROM turns WHERE status = 'interrupted')"
                 )
@@ -1004,6 +1005,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 "kind": active["kind"],
                 "attached_files": source_turn.get("attached_files", []),
                 "prior_messages": messages,
+                "commitment_review": commitments.is_review(connection, task_id, active["id"]),
                 "watch": watches.context(connection, task_id),
                 "evidence_answer": evidence_answer,
                 "delivery_recovery": deliveries.recovery_context(connection, active["id"]),
@@ -1222,6 +1224,7 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
 
     def _discard_drafts(self, connection: sqlite3.Connection, turn_id: int) -> None:
         connection.execute("DELETE FROM staged_artifacts WHERE turn_id = ?", (turn_id,))
+        connection.execute("DELETE FROM staged_commitments WHERE turn_id=?", (turn_id,))
         connection.execute("DELETE FROM staged_methods WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_watch_assessments WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_project_notes WHERE turn_id = ?", (turn_id,))
@@ -1371,9 +1374,10 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                 (task_id, self._method_timestamp(), active),
             )
             try:
+                commitments.publish(connection, active)
                 project_notes.publish_notes(connection, task_id, active)
                 connection.execute("UPDATE evidence_changes SET published=1 WHERE turn_id=?", (active,))
-            except project_notes.NoteConflict as exc:
+            except (project_notes.NoteConflict, commitments.CommitmentConflict) as exc:
                 raise RevisionConflict(str(exc)) from exc
             for draft in drafts:
                 evidence_links.index_report(
@@ -1395,6 +1399,8 @@ class Store(project_notes.ProjectNoteStore, evidence_changes.EvidenceChangeStore
                     request = self._latest_turn(connection, task_id)["request"]
                     self._queue_turn(connection, task_id, request, "continuation", delivery_recovery=True)
                 return
+            connection.execute("UPDATE commitment_reviews SET completed_cursor=read_cursor WHERE task_id=? AND read_turn=?",
+                               (task_id, active))
             connection.execute(
                 "UPDATE tasks SET status = 'completed', response = ? WHERE id = ?", (response, task_id)
             )

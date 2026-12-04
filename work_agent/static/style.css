@@ -36,7 +36,7 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .method-scripts { margin: 0 0 1rem; min-width: 0; border: 1px solid var(--line); border-radius: .4rem; }
 .method-scripts label, .method-scripts details { margin: .4rem 0; }
 .watch-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .75rem; }
-.watch-controls .secondary { background: var(--surface); color: var(--accent); }
+.watch-controls .secondary, .entries .secondary { background: var(--surface); color: var(--accent); }
 .watch-sources { overflow-wrap: anywhere; }
 .turn h3 { font-size: 1.05rem; margin-bottom: .35rem; overflow-wrap: anywhere; }
 .entries { list-style: none; padding: 0; margin: 0; }
@@ -62,3 +62,9 @@ li + li { margin-top: .2rem; }
 .pdf-page { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); }
 .pdf-page-index { columns: 12rem; list-style: none; padding: 0; }
 .pdf-page-index li { break-inside: avoid; }
+
+.commitment-group { margin-top: 1.5rem; }
+.commitment-fields { margin-bottom: 1rem; }
+.commitment-fields > div { min-width: 0; }
+.method-form .commitment-fields input[type=text], .commitment-fields input[type=date], .commitment-fields select { margin: .3rem 0 0; padding: .45rem .65rem; max-width: 100%; }
+.entries form { flex-shrink: 0; }

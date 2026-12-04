@@ -61,6 +61,12 @@ docker compose run --rm --build --no-deps app python -m unittest discover -s tes
 
 The tests run with a model double and require no API key. The initial image build downloads Python packages.
 
+## Track commitments across assignments
+
+Open **My commitments** to record something you owe, track a promised delivery, change a due date, or mark an item done. To capture commitments from a meeting, attach the notes to an assignment and ask Agent to update your list. Each sourced change links back to the evidence behind it.
+
+Choose **What needs my attention today?** to see your next action, who you are waiting on, and changes since your last completed review from this page. A review covers up to 20 active items and 20 changes. If more changes remain, run the review again for the next batch. A commitment can stay open after the assignment that recorded it finishes. [Try the same-day meeting and follow-up](examples/commitments/README.md).
+
 ## Run a weekly responsibility on demand
 
 Open **Weekly responsibility** and choose **Run now** to queue an assignment using the saved request. The next weekly run stays at its scheduled time. If an on-demand assignment is still queued, running, or waiting for your input, **Run now** opens that assignment.

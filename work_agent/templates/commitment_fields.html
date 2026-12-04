@@ -1,0 +1,24 @@
+{% macro source(row) -%}
+{% if row.source_file %}
+<a href="{{ url_for('uploaded_source', task_id=row.source_task_id, name=row.source_file|urlencode) }}{% if row.source_page %}?page={{ row.source_page }}{% endif %}#L{{ row.source_line }}">{{ row.source_file }} · line {{ row.source_line }}</a>
+{% elif row.source_task_id %}
+<a href="{{ url_for('assignment', task_id=row.source_task_id) }}#turn-{{ row.source_turn_id }}">Assignment request</a>
+{% endif %}
+{%- endmacro %}
+
+{% macro fields(values) %}
+<label for="title">Title</label>
+<input id="title" name="title" type="text" required maxlength="240" value="{{ values.get('title', '') }}">
+<div class="commitment-fields schedule-fields">
+  <div><label for="owner">Owner</label>
+  <input id="owner" name="owner" type="text" maxlength="120" value="{{ values.get('owner', '') }}"></div>
+  <div><label for="status">Status</label>
+  <select id="status" name="status">
+    {% for state in ('open', 'waiting', 'done') %}
+    <option value="{{ state }}"{% if values.get('status', 'open') == state %} selected{% endif %}>{{ state|capitalize }}</option>
+    {% endfor %}
+  </select></div>
+  <div><label for="due-date">Due date</label>
+  <input id="due-date" name="due_date" type="date" value="{{ values.get('due_date', '') }}"></div>
+</div>
+{% endmacro %}

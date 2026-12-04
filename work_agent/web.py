@@ -21,10 +21,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .pdf_documents import MAX_PDF_BYTES, PdfError, is_pdf, render_page
 from . import office_documents, workbench
+from .commitment_pages import install_commitment_pages
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
 from .artifact_preview import is_upload_name, markdown_preview
 from .connected_sources import ConnectedSources
+from .commitment_tools import CommitmentTools
 from .evidence_changes import AssignmentEvidenceChanges
 from . import watch_history, watch_subjects
 from .runner import AssignmentError, EvidenceWait, NeedsUserInput, OpenAIModel, run_assignment
@@ -119,6 +121,9 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                         ),
                         tool_scope=tool_scope,
                         project_note_store=store,
+                        commitments=CommitmentTools(store, task_id, turn_id, now.astimezone(PACIFIC).date().isoformat(),
+                                                    review=run.get("commitment_review", False))
+                        if not (watch or run.get("watch_finding") or run.get("delivery_recovery")) else None,
                         task_id=task_id,
                         stage_project_note=lambda **fields: store.stage_project_note(task_id, turn_id, **fields),
                         stage_repair_proposal=lambda **fields: store.stage_repair_proposal(task_id, turn_id, **fields),
@@ -270,6 +275,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
     templates.env.filters["assignment_markdown"] = lambda content, task_id: markdown_preview.render(
         content, {"assignment_url": f"/tasks/{task_id}"}
     )
+    install_commitment_pages(app, store, templates, check_form_origin, check_form_size, wake, model is not None)
     install_note_pages(app, store, templates, check_form_origin, check_form_size)
     install_watch_pages(app, store, templates, check_form_origin, check_form_size, wake, clock, model is not None)
 
