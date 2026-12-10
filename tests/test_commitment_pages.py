@@ -33,6 +33,9 @@ class CommitmentPageTests(unittest.TestCase):
                 self.assertEqual(client.post(item_url + "/complete", data={"expected_revision": 1}).status_code, 409)
                 self.assertEqual(client.post(item_url + "/complete", data={"expected_revision": 2}).status_code, 200)
                 self.assertEqual(client.post("/commitments/review").status_code, 503)
+                self.assertEqual(client.post("/commitments/morning-brief").status_code, 503)
+                self.assertEqual(client.post("/commitments/morning-brief",
+                                            headers={"Origin": "https://example.org"}).status_code, 403)
             with TestClient(create_app(root)) as restarted:
                 saved = restarted.get(item_url)
                 self.assertIn("Revision 3", saved.text)

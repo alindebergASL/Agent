@@ -1,9 +1,11 @@
 """A personal commitment persists across assignments. Each edit appends a revision."""
 
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import uuid
+
+from .scheduling import PACIFIC
 
 
 SCHEMA = """
@@ -24,12 +26,17 @@ CREATE TABLE IF NOT EXISTS staged_commitments (
 );
 CREATE TABLE IF NOT EXISTS commitment_reviews (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id), initial_turn INTEGER NOT NULL REFERENCES turns(id),
-    read_turn INTEGER REFERENCES turns(id), read_cursor INTEGER, completed_cursor INTEGER
+    read_turn INTEGER REFERENCES turns(id), read_cursor INTEGER, completed_cursor INTEGER,
+    kind TEXT NOT NULL DEFAULT 'attention' CHECK(kind IN ('attention','morning'))
 );
 """
 
 FIELDS = {"title": "", "owner": "", "status": "open", "due_date": ""}
 STATES = ("open", "waiting", "done")
+BRIEF_OPEN_LIMIT = 40
+BRIEF_DONE_LIMIT = 20
+BRIEF_CHANGE_LIMIT = 60
+MORNING_QUESTION = "What changed since yesterday?"
 
 
 class CommitmentConflict(ValueError):
@@ -180,10 +187,11 @@ def _source(store, db, task_id, turn_id, filename, line, excerpt, title):
                 source_line=line, source_page=page, evidence_text=evidence), key
 
 
-def is_review(db, task_id, turn_id):
-    return bool(db.execute("""SELECT 1 FROM commitment_reviews WHERE task_id=? AND initial_turn=(
+def review_kind(db, task_id, turn_id):
+    row = db.execute("""SELECT kind FROM commitment_reviews WHERE task_id=? AND initial_turn=(
         SELECT MAX(id) FROM turns WHERE task_id=? AND id<=? AND kind IN ('initial','follow-up','correction'))""",
-        (task_id, task_id, turn_id)).fetchone())
+        (task_id, task_id, turn_id)).fetchone()
+    return row["kind"] if row else None
 
 
 def publish(db, turn_id):
@@ -209,29 +217,67 @@ def _context_window(text, excerpt):
     return ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
 
 
-class CommitmentStore:
-    def add_commitment_review_context(self, rows):
-        """Enrich the model's current page from the cited immutable sources."""
-        by_source = {}
-        for row in rows:
-            row["source_context"] = row["evidence_text"]
-            if row["source_task_id"]:
-                # Upload filenames are unique per task. A typed request belongs to one turn.
-                source = (row["source_task_id"], row["source_file"], None if row["source_file"] else row["source_turn_id"])
-                by_source.setdefault(source, []).append(row)
+def _current_items(db, *, where="", order="id", limit=-1):
+    rows = db.execute(f"""SELECT r.*, COUNT(*) OVER() AS total FROM commitment_revisions r WHERE revision=(
+        SELECT MAX(revision) FROM commitment_revisions WHERE id=r.id) {where}
+        ORDER BY {order} LIMIT ?""", (limit,))
+    items = [_public(row) for row in rows]
+    total = items[0]["total"] if items else 0
+    for row in items:
+        del row["total"]
+    return items, total - len(items)
 
+
+def _prior_open_evidence(db, rows):
+    # A completion may cite a new confirmation that omits the original dependency.
+    # Reopen the most recent preceding non-done revision of that same commitment.
+    done_rows = {}
+    for row in rows:
+        if row["status"] == "done" and row["revision"] > 1:
+            done_rows.setdefault((row["id"], row["revision"]), []).append(row)
+    evidence = {}
+    for (item_id, revision), copies in done_rows.items():
+        prior = db.execute("""SELECT * FROM commitment_revisions WHERE id=? AND revision<? AND status!='done'
+                              ORDER BY revision DESC LIMIT 1""", (item_id, revision)).fetchone()
+        if not prior or not prior["source_task_id"] or all(prior[k] == copies[0][k] for k in _SOURCE):
+            continue
+        key = (item_id, prior["revision"])
+        if key not in evidence:
+            evidence[key] = {k: prior[k] for k in _SOURCE}
+            evidence[key].update(revision=prior["revision"], item_url=f"/commitments/{item_id}#revision-{prior['revision']}")
+        for row in copies:
+            row["prior_open_evidence"] = evidence[key]
+    return list(evidence.values())
+
+
+class CommitmentStore:
+    def add_commitment_review_context(self, rows, *, morning_brief=False):
+        """Enrich the model's current page from the cited immutable sources."""
         with self._connection() as db:
             _add_user_field_revisions(db, rows)
+            supporting = _prior_open_evidence(db, rows) if morning_brief else []
+            by_source = {}
+            for row in [*rows, *supporting]:
+                row["source_context"] = row["evidence_text"]
+                if row["source_task_id"]:
+                    # Upload filenames are unique per task. A typed request belongs to one turn.
+                    source = (row["source_task_id"], row["source_file"],
+                              None if row["source_file"] else row["source_turn_id"])
+                    by_source.setdefault(source, []).append(row)
+
             for (task_id, filename, turn_id), entries in by_source.items():
                 if filename:
                     raw = self.read_upload_text(task_id, filename)
                     if raw is None:
                         continue
                     lines = raw.decode("utf-8").splitlines()
+                    first = lines[0][:240] if lines and morning_brief else ""
                     for entry in entries:
                         line = entry["source_line"]
                         if 1 <= line <= len(lines):
                             entry["source_context"] = _context_window(lines[line - 1], entry["evidence_text"])
+                            if first.strip() and line > 1 and not entry["source_page"] and lines[0] != lines[line - 1]:
+                                entry["source_first_line"] = first
                 else:
                     request = db.execute("SELECT request FROM turns WHERE task_id=? AND id=?",
                                          (task_id, turn_id)).fetchone()
@@ -247,32 +293,51 @@ class CommitmentStore:
             raise ValueError("Use a positive review limit.")
         return self._commitments_snapshot(limit=limit)
 
-    def _commitments_snapshot(self, limit):
+    def morning_brief_snapshot(self, today, time_zone=PACIFIC):
+        yesterday = date.fromisoformat(today) - timedelta(days=1)
+        since = datetime.combine(yesterday, time.min, tzinfo=time_zone)
+        return self._commitments_snapshot(limit=None, first_brief_since=since)
+
+    def _commitments_snapshot(self, limit, *, first_brief_since=None):
         # A review reads a single consistent snapshot, including its previous
         # watermark. Consume the oldest contiguous changes, even if newer edits
         # warrant a higher priority in the separate current-items list.
         with self._connection() as db:
             db.execute("BEGIN")
-            visible = ""
-            order = "id"
-            if limit is not None:
-                visible = "AND status!='done'"
-                order = "due_date='', due_date, status='waiting', id"
-            bound = limit if limit is not None else -1
-            rows = db.execute(f"""SELECT r.*, COUNT(*) OVER() AS total FROM commitment_revisions r WHERE revision=(
-                SELECT MAX(revision) FROM commitment_revisions WHERE id=r.id) {visible}
-                ORDER BY {order} LIMIT ?""", (bound,))
-            items = [_public(row) for row in rows]
-            total_items = items[0]["total"] if items else 0
-            for item in items:
-                del item["total"]
-            latest = db.execute("""SELECT task_id,completed_cursor FROM commitment_reviews WHERE completed_cursor IS NOT NULL
-                                   ORDER BY completed_cursor DESC,read_turn DESC LIMIT 1""").fetchone()
-            reviewed = latest["completed_cursor"] if latest else 0
+            morning = first_brief_since is not None
+            omitted_done = 0
+            if limit is None and not morning:
+                items, omitted_open = _current_items(db)
+            else:
+                items, omitted_open = _current_items(
+                    db, where="AND status!='done'", order="due_date='', due_date, status='waiting', id",
+                    limit=BRIEF_OPEN_LIMIT if morning else limit)
+            if morning:
+                done, omitted_done = _current_items(db, where="AND status='done'", order="sequence DESC",
+                                                   limit=BRIEF_DONE_LIMIT)
+                items.extend(done)
+            bound = BRIEF_CHANGE_LIMIT if morning else (limit if limit is not None else -1)
+            # A user can run an attention review between two morning briefs.
+            # Each workflow acknowledges its own last successfully published snapshot.
+            latest = {}
+            for row in db.execute("""SELECT kind,task_id,completed_cursor FROM (
+                SELECT *, ROW_NUMBER() OVER(PARTITION BY kind ORDER BY completed_cursor DESC,read_turn DESC) AS rank
+                FROM commitment_reviews WHERE completed_cursor IS NOT NULL) WHERE rank=1"""):
+                latest[row["kind"]] = row
+            baseline = latest.get("morning" if first_brief_since else "attention")
+            reviewed = baseline["completed_cursor"] if baseline else 0
+            window = None
+            since = ""  # All stored timestamps compare after the empty string.
+            if first_brief_since is not None:
+                if baseline is None:
+                    since = first_brief_since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                window = {"since_date": first_brief_since.date().isoformat() if baseline is None else None,
+                          "timezone": str(first_brief_since.tzinfo),
+                          "previous_brief_task_id": baseline["task_id"] if baseline else None}
             rows = db.execute("""SELECT r.*, COUNT(*) OVER() AS total, p.title AS old_title,
                 p.owner AS old_owner, p.status AS old_status, p.due_date AS old_due_date
                 FROM commitment_revisions r LEFT JOIN commitment_revisions p ON p.id=r.id AND p.revision=r.revision-1
-                WHERE r.sequence>? ORDER BY r.sequence LIMIT ?""", (reviewed, bound))
+                WHERE r.sequence>? AND r.updated_at>=? ORDER BY r.sequence LIMIT ?""", (reviewed, since, bound))
             changes = []
             total_changes = 0
             for row in rows:
@@ -281,9 +346,19 @@ class CommitmentStore:
                 previous = {field: change.pop("old_" + field) for field in FIELDS}
                 change["previous"] = previous if row["revision"] > 1 else None
                 changes.append(change)
-            return dict(items=items, changes=changes, cursor=changes[-1]["sequence"] if changes else reviewed,
-                        reviewed_cursor=reviewed, latest_review_task_id=latest["task_id"] if latest else None,
-                        other_open_items=total_items - len(items), remaining_changes=total_changes - len(changes))
+            cursor = changes[-1]["sequence"] if changes else reviewed
+            if morning and not changes and not baseline:
+                # Even an empty first brief covers all revisions before yesterday.
+                # Later edits, including those during generation, have a higher sequence.
+                cursor = db.execute("SELECT COALESCE(MAX(sequence),0) FROM commitment_revisions").fetchone()[0]
+            result = dict(items=items, changes=changes, cursor=cursor, reviewed_cursor=reviewed,
+                          latest_review_task_id=latest["attention"]["task_id"] if "attention" in latest else None,
+                          latest_morning_brief_task_id=latest["morning"]["task_id"] if "morning" in latest else None,
+                          other_open_items=omitted_open, remaining_changes=total_changes - len(changes))
+            if morning:
+                result["window"] = window
+                result["other_done_items"] = omitted_done
+            return result
 
     def commitment_history(self, item_id):
         with self._connection() as db:
@@ -306,7 +381,7 @@ class CommitmentStore:
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._running_turn(db, task_id, turn_id)
-            if is_review(db, task_id, turn_id):
+            if review_kind(db, task_id, turn_id):
                 raise ValueError("A commitments review is read-only.")
             current = _check_revision(db, item_id, expected_revision)
             title = current["title"] if current else values["title"]
@@ -321,20 +396,24 @@ class CommitmentStore:
                        (turn_id, item_id or 0, expected_revision, key, json.dumps(values), json.dumps(source)))
             return {"staged": True, "title": title, "id": item_id}
 
-    def start_commitment_review(self):
+    def start_commitment_review(self, kind="attention", *, request=None):
+        if kind not in ("attention", "morning"):
+            raise ValueError("Unknown commitment review kind.")
+        if request is None:
+            request = MORNING_QUESTION if kind == "morning" else (
+                "What needs my attention today? Review my commitments, explain my next action, "
+                "identify what I am waiting on and summarize changes since my last review.")
         task_id = uuid.uuid4().hex
-        request = ("What needs my attention today? Review my commitments, explain my next action, "
-                   "identify what I am waiting on and summarize changes since my last review.")
         with self._connection() as db:
             turn = self._insert_task(db, task_id, request)
-            db.execute("INSERT INTO commitment_reviews(task_id,initial_turn) VALUES(?,?)", (task_id, turn))
+            db.execute("INSERT INTO commitment_reviews(task_id,initial_turn,kind) VALUES(?,?,?)", (task_id, turn, kind))
         return task_id
 
     def record_commitment_review_read(self, task_id, turn_id, cursor):
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._running_turn(db, task_id, turn_id)
-            if is_review(db, task_id, turn_id):
+            if review_kind(db, task_id, turn_id):
                 latest = db.execute("SELECT COALESCE(MAX(sequence),0) FROM commitment_revisions").fetchone()[0]
                 if type(cursor) is not int or not 0 <= cursor <= latest:
                     raise ValueError("Unknown review cursor.")

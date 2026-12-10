@@ -14,3 +14,18 @@ From a clean checkout, run the focused regression with:
 ```bash
 docker compose -p agent-commitments-check run --rm --build --no-deps app python -m unittest -v tests.test_commitment_workflow
 ```
+
+## Morning brief across two projects
+
+Use a fresh canary volume. All steps can run in one session.
+
+1. Submit `secure-ai-factory.txt` with “I’m Andrew. Track my commitments and the things I’m waiting on.” In another assignment, submit `campus-pilot.txt` with the same request. Check that both projects appear in **My commitments**. Riley owes the campus roster and Andrew’s campus access plan depends on it.
+2. Choose **What changed since yesterday?** to establish a baseline. Move Andrew’s agenda deadline to December 11 using the commitment editor. Submit `storage-update.txt` with “Update my commitments from this follow-up.”
+3. Run **What changed since yesterday?** again. Read the first answer before opening the tool history. Look for the changed deadline, Morgan’s delivery, and the slide approval that now needs Andrew’s decision. The answer should explain why the approval comes before finalizing the agenda. Riley still owes the roster. Open the agenda revision and follow the approval’s citation to the handoff line.
+4. Mark the slide approval done. Recreate the canary app on the same volume. Reopen the previous brief, then run a new one. Check that it reports the approval as completed and identifies finalizing the agenda as newly possible. The agenda still uses the December 11 deadline. The campus plan still depends on Riley. The earlier deadline edit and delivery should appear as new changes only in the brief that first covered them.
+
+Record the first answers, task IDs, cited commitment revisions, and elapsed time. Inspect the `read_commitments` receipts to distinguish the model’s prioritization from the recorded statuses, dates, and evidence. The focused offline tests use a scripted model.
+
+```bash
+docker compose -p agent-morning-brief-check run --rm --build --no-deps app python -m unittest -v tests.test_morning_brief_store tests.test_commitment_tools tests.test_morning_brief_workflow
+```
