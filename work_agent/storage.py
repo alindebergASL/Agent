@@ -211,6 +211,10 @@ class Store(commitments.CommitmentStore, project_notes.ProjectNoteStore, evidenc
                     connection.execute("ALTER TABLE uploads ADD COLUMN content BLOB")
                 if "turn_id" not in columns:
                     connection.execute("ALTER TABLE uploads ADD COLUMN turn_id INTEGER REFERENCES turns(id)")
+            columns = connection.execute("PRAGMA table_info(commitment_reviews)")
+            if "kind" not in {column["name"] for column in columns}:
+                connection.execute("""ALTER TABLE commitment_reviews ADD COLUMN kind TEXT NOT NULL
+                                   DEFAULT 'attention' CHECK(kind IN ('attention','morning'))""")
             for table in ("artifact_revisions", "staged_artifacts"):
                 columns = connection.execute(f"PRAGMA table_info({table})")
                 if "original" not in {column["name"] for column in columns}:
@@ -388,6 +392,10 @@ class Store(commitments.CommitmentStore, project_notes.ProjectNoteStore, evidenc
     def submit(
         self, request: str, uploads: dict[str, bytes], *, prior_revision: tuple[str, str, int | None] | None = None
     ) -> str:
+        if not uploads and prior_revision is None:
+            question = request.strip().removesuffix("?").rstrip().casefold()
+            if question == commitments.MORNING_QUESTION.removesuffix("?").casefold():
+                return self.start_commitment_review("morning", request=request)
         task_id = uuid.uuid4().hex
         sources = self._prepare_uploads(uploads)
         with self._connection() as connection:
@@ -999,13 +1007,15 @@ class Store(commitments.CommitmentStore, project_notes.ProjectNoteStore, evidenc
                     if turn["id"] != source_turn["id"]:
                         evidence_answer["historical"] = True
                     break
+            review_kind = commitments.review_kind(connection, task_id, active["id"])
             return {
                 "turn_id": active["id"],
                 "request": active["request"],
                 "kind": active["kind"],
                 "attached_files": source_turn.get("attached_files", []),
                 "prior_messages": messages,
-                "commitment_review": commitments.is_review(connection, task_id, active["id"]),
+                "commitment_review": review_kind is not None,
+                "morning_brief": review_kind == "morning",
                 "watch": watches.context(connection, task_id),
                 "evidence_answer": evidence_answer,
                 "delivery_recovery": deliveries.recovery_context(connection, active["id"]),

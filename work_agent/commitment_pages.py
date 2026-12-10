@@ -16,6 +16,7 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
         return templates.TemplateResponse(
             request=request, name="commitments.html",
             context={"items": snapshot["items"], "last_review": snapshot.get("latest_review_task_id"),
+                     "last_morning_brief": snapshot.get("latest_morning_brief_task_id"),
                      "enabled": enabled, "draft": draft or {}, "error": error},
             status_code=status,
         )
@@ -39,15 +40,22 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
     def commitments(request: Request):
         return list_page(request)
 
-    @app.post("/commitments/review")
-    async def review_commitments(request: Request):
+    async def start_review(request, kind):
         check_origin(request)
         check_size(request, 1024)
         if not enabled:
             return list_page(request, error="Configure a model to review commitments.", status=503)
-        task_id = await asyncio.to_thread(store.start_commitment_review)
+        task_id = await asyncio.to_thread(store.start_commitment_review, kind=kind)
         wake.set()
         return redirect(request, "assignment", task_id=task_id)
+
+    @app.post("/commitments/review")
+    async def review_commitments(request: Request):
+        return await start_review(request, "attention")
+
+    @app.post("/commitments/morning-brief")
+    async def morning_brief(request: Request):
+        return await start_review(request, "morning")
 
     @app.get("/commitments/{item_id}")
     def commitment_detail(request: Request, item_id: RecordId):

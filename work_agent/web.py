@@ -87,14 +87,15 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                 watch["check_date_pacific"] = clock().astimezone(PACIFIC).date().isoformat()
             prior_requests = [m["content"] for m in run["prior_messages"] if m["role"] == "user"]
             search_context = [*prior_requests[-1:], *prior_requests[:1], *(Path(name).stem for name in uploads)]
-            method_index = store.relevant_methods(run["request"], search_context)
+            review = run["commitment_review"]
+            method_index = [] if review else store.relevant_methods(run["request"], search_context)
             subject = watch.get("subject") if watch else None
             memory_request = run["request"]
             if subject and subject["kind"] == "note":
                 memory_request += "\n" + subject["scope"]
-            project_memory = store.relevant_project_memory(memory_request, search_context)
+            project_memory = {} if review else store.relevant_project_memory(memory_request, search_context)
             try:
-                with (sources.open() if sources else nullcontext()) as catalog:
+                with (sources.open() if sources and not review else nullcontext()) as catalog:
                     response = run_assignment(
                         model,
                         run["request"],
@@ -122,7 +123,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                         tool_scope=tool_scope,
                         project_note_store=store,
                         commitments=CommitmentTools(store, task_id, turn_id, now.astimezone(PACIFIC).date().isoformat(),
-                                                    review=run.get("commitment_review", False))
+                                                    review=review, morning_brief=run["morning_brief"])
                         if not (watch or run.get("watch_finding") or run.get("delivery_recovery")) else None,
                         task_id=task_id,
                         stage_project_note=lambda **fields: store.stage_project_note(task_id, turn_id, **fields),
