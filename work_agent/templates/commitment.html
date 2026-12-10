@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "commitment_fields.html" import fields, source with context %}
+{% block title %}{{ item.title }} · My commitments{% endblock %}
+{% block body %}
+<a class="back" href="{{ url_for('commitments') }}">← My commitments</a>
+<section class="panel">
+  <div class="heading"><h1>{{ item.title }}</h1><span class="status">{{ item.status|capitalize }}</span></div>
+  {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+  {% if conflict_draft %}
+  <details open><summary>Your unsaved changes</summary>
+    <dl>{% for key, value in conflict_draft.items() %}<dt>{{ key|replace('_', ' ')|capitalize }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl>
+  </details>
+  {% endif %}
+  <form class="method-form" action="{{ url_for('edit_commitment', item_id=item.id) }}" method="post">
+    <input name="expected_revision" type="hidden" value="{{ item.revision }}">
+    {{ fields(draft) }}
+    <button type="submit">Save changes</button>
+  </form>
+</section>
+<section class="panel" id="commitment-history">
+  <h2>Change history</h2>
+  {% for row in history %}
+  <article class="turn" id="revision-{{ row.revision }}">
+    <h3>Revision {{ row.revision }} · {{ 'Agent' if row.author == 'agent' else 'You' }}</h3>
+    <p class="prose">{{ row.title }}</p>
+    <p>{{ row.status|capitalize }} · {{ row.owner or 'Unassigned' }}{% if row.due_date %} · Due <time datetime="{{ row.due_date }}">{{ row.due_date }}</time>{% endif %}</p>
+    {% if row.source_task_id %}<p class="help">{{ source(row) }}</p>{% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

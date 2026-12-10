@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "commitment_fields.html" import fields, source with context %}
+{% block title %}My commitments · Work Agent{% endblock %}
+{% block body %}
+<a class="back" href="{{ url_for('index') }}">← Assignments</a>
+<section class="panel">
+  <h1>My commitments</h1>
+  <div class="watch-controls">
+    <form action="{{ url_for('review_commitments') }}" method="post">
+      <button type="submit"{% if not enabled %} disabled{% endif %}>What needs my attention today?</button>
+    </form>
+    {% if last_review %}<a href="{{ url_for('assignment', task_id=last_review) }}">Last review</a>{% endif %}
+  </div>
+  {% if not enabled %}<p class="help">Configure a model to run a review.</p>{% endif %}
+  {% if not items %}<p>Your list is empty. Add a commitment below or ask Agent to track one in an assignment.</p>{% endif %}
+  {% for state in ('open', 'waiting', 'done') %}
+  {% set group = items|selectattr('status', 'equalto', state)|list %}
+  {% if group %}
+  <h2 class="commitment-group">{{ state|capitalize }}</h2>
+  <ul class="entries">
+    {% for item in group %}
+    <li data-commitment-id="{{ item.id }}">
+      <div>
+        <a href="{{ url_for('commitment_detail', item_id=item.id) }}">{{ item.title }}</a>
+        <div class="help">{{ item.owner or 'Unassigned' }}{% if item.due_date %} · Due <time datetime="{{ item.due_date }}">{{ item.due_date }}</time>{% endif %}</div>
+        {% if item.source_task_id %}<div class="help">{{ source(item) }}</div>{% endif %}
+      </div>
+      {% if state != 'done' %}
+      <form action="{{ url_for('complete_commitment', item_id=item.id) }}" method="post">
+        <input type="hidden" name="expected_revision" value="{{ item.revision }}">
+        <button type="submit" class="secondary">Mark done</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endfor %}
+</section>
+<section class="panel">
+  <h2>Add commitment</h2>
+  {% if error %}<p role="alert" class="notice">{{ error }}</p>{% endif %}
+  <form class="method-form" action="{{ url_for('add_commitment') }}" method="post">
+    {{ fields(draft) }}
+    <button type="submit">Add commitment</button>
+  </form>
+</section>
+{% endblock %}

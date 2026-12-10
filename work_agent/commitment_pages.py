@@ -1,0 +1,96 @@
+"""Dashboard pages for the shared commitments list."""
+
+import asyncio
+
+from fastapi import Request
+from fastapi.responses import RedirectResponse
+from starlette.exceptions import HTTPException
+
+from .note_pages import RecordId
+from .storage import RevisionConflict
+
+
+def install_commitment_pages(app, store, templates, check_origin, check_size, wake, enabled):
+    def list_page(request, *, draft=None, error=None, status=200):
+        snapshot = store.commitments_snapshot()
+        return templates.TemplateResponse(
+            request=request, name="commitments.html",
+            context={"items": snapshot["items"], "last_review": snapshot.get("latest_review_task_id"),
+                     "enabled": enabled, "draft": draft or {}, "error": error},
+            status_code=status,
+        )
+
+    def detail_page(request, item_id, *, draft=None, conflict_draft=None, error=None, status=200):
+        history = store.commitment_history(item_id)
+        if not history:
+            raise HTTPException(404, "Commitment not found.")
+        item = history[-1]
+        return templates.TemplateResponse(
+            request=request, name="commitment.html",
+            context={"item": item, "history": list(reversed(history)), "draft": item if draft is None else draft,
+                     "conflict_draft": conflict_draft, "error": error},
+            status_code=status,
+        )
+
+    def redirect(request, route, **params):
+        return RedirectResponse(request.url_for(route, **params), status_code=303)
+
+    @app.get("/commitments")
+    def commitments(request: Request):
+        return list_page(request)
+
+    @app.post("/commitments/review")
+    async def review_commitments(request: Request):
+        check_origin(request)
+        check_size(request, 1024)
+        if not enabled:
+            return list_page(request, error="Configure a model to review commitments.", status=503)
+        task_id = await asyncio.to_thread(store.start_commitment_review)
+        wake.set()
+        return redirect(request, "assignment", task_id=task_id)
+
+    @app.get("/commitments/{item_id}")
+    def commitment_detail(request: Request, item_id: RecordId):
+        return detail_page(request, item_id)
+
+    async def save(request, item_id=None, *, complete=False):
+        check_origin(request)
+        check_size(request, 16 * 1024)
+        fields = {}
+        try:
+            async with request.form(max_files=0, max_fields=5) as form:
+                if complete:
+                    fields["status"] = "done"
+                else:
+                    fields = {key: form.get(key, "") for key in ("title", "owner", "status", "due_date")}
+                expected = None
+                if item_id is not None:
+                    revision = form.get("expected_revision", "")
+                    if not revision.isascii() or not revision.isdigit() or len(revision) > 19:
+                        raise ValueError("Reload this commitment before editing.")
+                    expected = int(revision)
+            saved = store.save_commitment(fields, item_id=item_id, expected_revision=expected)
+        except RevisionConflict:
+            return detail_page(request, item_id, conflict_draft=fields, status=409,
+                               error="This commitment changed while you were editing. Review the latest version below.")
+        except KeyError:
+            raise HTTPException(404, "Commitment not found.") from None
+        except ValueError as exc:
+            if item_id is None:
+                return list_page(request, error=str(exc), draft=fields, status=422)
+            return detail_page(request, item_id, error=str(exc), draft=None if complete else fields, status=422)
+        if complete or item_id is None:
+            return redirect(request, "commitments")
+        return redirect(request, "commitment_detail", item_id=saved["id"])
+
+    @app.post("/commitments")
+    async def add_commitment(request: Request):
+        return await save(request)
+
+    @app.post("/commitments/{item_id}")
+    async def edit_commitment(request: Request, item_id: RecordId):
+        return await save(request, item_id)
+
+    @app.post("/commitments/{item_id}/complete")
+    async def complete_commitment(request: Request, item_id: RecordId):
+        return await save(request, item_id, complete=True)

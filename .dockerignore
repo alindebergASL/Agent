@@ -13,6 +13,8 @@
 !tests/fixtures/watch-bulletin/*.csv
 !tests/fixtures/evidence-wait/*.csv
 !examples/
+!examples/commitments/
+!examples/commitments/*.txt
 !examples/workbench/
 !examples/workbench/*.csv
 !examples/workbench/next-delivery/

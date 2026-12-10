@@ -18,7 +18,7 @@ RUN --mount=type=secret,id=pip_cert \
 
 COPY --chmod=u=rwX,go=rX work_agent/ work_agent/
 COPY --chmod=u=rwX,go=rX tests/ tests/
-COPY --chmod=u=rwX,go=rX examples/workbench/ examples/workbench/
+COPY --chmod=u=rwX,go=rX examples/ examples/
 
 USER work-agent
 CMD ["uvicorn", "work_agent.web:app", "--host", "0.0.0.0", "--port", "8000"]
