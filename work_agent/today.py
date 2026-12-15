@@ -1,6 +1,7 @@
 """Read-only home view. Only the existing review workflow ranks commitments."""
 
 from datetime import date, datetime
+import re
 
 from . import commitments, guidance
 from .scheduling import PACIFIC
@@ -67,6 +68,18 @@ def snapshot(db, tasks, now):
     goals = guidance.active_goals(db)
     for goal in goals:
         goal["coverage"] = guidance.goal_coverage(goal)
+        goal["label"] = _goal_label(goal["text"], goal["horizon"])
     return dict(day=today, greeting=greeting, has_commitments=has_commitments, goals=goals,
                 questions=questions, active=active, waiting=waiting,
                 opened=opened, upcoming=upcoming, brief=brief, fresh=fresh, files=files)
+
+
+def _goal_label(text, horizon):
+    """Shorten a single explicit goal statement for the card only."""
+    match = re.fullmatch(
+        rf"(?:Remember (?:that )?)?my {horizon}[- ]term goal is to ([a-z][^.!?\n]*)\.?", text, re.I
+    )
+    if not match:
+        return text
+    action = match[1]
+    return action[0].upper() + action[1:]

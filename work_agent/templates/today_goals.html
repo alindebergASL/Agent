@@ -1,8 +1,8 @@
 {% macro summary(goal) %}
   <article>
-    <h3><a href="{{ url_for('memory_detail', item_id=goal.id) }}">{{ goal.text|truncate(150) }}</a></h3>
+    <h3><a href="{{ url_for('memory_detail', item_id=goal.id) }}">{{ goal.label|truncate(150) }}</a></h3>
     {% if goal.coverage == 'unlinked' %}
-      <p>No linked step. <a href="{{ url_for('memory_detail', item_id=goal.id) }}#horizon">Link a commitment</a></p>
+      <p>No linked step.</p>
     {% else %}
       {% set opened = goal.links|selectattr('status', 'equalto', 'open')|list %}
       {% set waiting = goal.links|selectattr('status', 'equalto', 'waiting')|list %}
@@ -21,7 +21,15 @@
           </a>
         {% endfor %}
       </details>
-      {% if goal.coverage == 'all_done' %}<p><a href="{{ url_for('memory_detail', item_id=goal.id) }}">Decide what comes next</a></p>{% endif %}
+    {% endif %}
+    {% if goal.coverage in ('unlinked', 'all_done') %}
+      <p class="goal-actions">
+        {% if has_commitments %}
+        <a href="{{ url_for('memory_detail', item_id=goal.id) }}#linked-steps"
+           aria-label="Link a commitment to {{ goal.label }}">Link a commitment</a>
+        {% endif %}
+        <a href="{{ url_for('commitments') }}#add-commitment" aria-label="Add a commitment for {{ goal.label }}">Add a commitment</a>
+      </p>
     {% endif %}
   </article>
 {% endmacro %}

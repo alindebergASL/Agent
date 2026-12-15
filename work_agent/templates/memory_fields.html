@@ -25,7 +25,7 @@
   </select>
   <p class="help">Choose a goal to see it on Today. A time horizon doesn’t set a deadline.</p>
   {% set selected = draft.commitment_ids|default([]) %}
-  <details{% if draft.horizon or selected %} open{% endif %}>
+  <details id="linked-steps"{% if draft.horizon or selected %} open{% endif %}>
     <summary>Link commitments to this goal</summary>
     {% if choices %}
     <p class="help" id="link-help">Choose up to {{ max_links }}. Clear all links to return to a preference or priority.</p>

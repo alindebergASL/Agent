@@ -2,7 +2,10 @@
 {% from "memory_fields.html" import scope, field, goal_fields with context %}
 {% block title %}{{ scope(item) }} · Memory{% endblock %}
 {% block body %}
-<a class="back" href="{{ url_for('memory') }}">← Memory</a>
+<nav class="assignment-nav">
+  <a href="{{ url_for('memory') }}">← Memory</a>
+  {% if item.horizon and not item.retired %}<a href="{{ url_for('index') }}#goals">Today’s goals</a>{% endif %}
+</nav>
 <section class="panel">
   <h1>{{ scope(item) }}</h1>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}

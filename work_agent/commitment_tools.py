@@ -55,8 +55,11 @@ GOAL_REVIEW = (
     "Respect current deadlines, dependencies and the user's explicit priorities first. A horizon is not a "
     "deadline. Explain material tradeoffs and cite both goal_url and the linked item_url. If a goal has "
     "no linked steps, only completed steps or is waiting on others, flag the most useful gap and suggest "
-    "one concrete next action as a proposal. Do not imply the goal is achieved, stalled or has no work "
-    "outside these links. Never invent an owner, a deadline, a link or a commitment."
+    "one concrete next action as a proposal. Name a specific decision, question or small deliverable "
+    "that advances the goal. For completed steps, say what the user can now decide or prepare. "
+    "Avoid generic advice to identify the next step. If a key fact is missing, ask the question "
+    "that would resolve it. Do not imply the goal is achieved, stalled or has no work outside "
+    "these links. Never invent an owner, a deadline, a link or a commitment."
 )
 
 

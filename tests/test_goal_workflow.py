@@ -14,7 +14,7 @@ from work_agent.storage import Store
 from work_agent.web import create_app
 
 
-REQUEST = "Remember my short-term goal is to launch the pilot."
+REQUEST = "Remember that my short-term goal is to launch the pilot."
 
 
 class GoalModel:
@@ -73,6 +73,13 @@ class GoalJourneyTests(unittest.TestCase):
             home = client.get("/").text
             self.assertIn("No linked step", home)
             self.assertIn("Run morning brief", home)
+            goal_cards = home.split('id="goals"', 1)[1].split("</section>", 1)[0]
+            self.assertIn(">Launch the pilot</a>", goal_cards)
+            self.assertNotIn(REQUEST, goal_cards)
+            self.assertIn(REQUEST, client.get("/memory/1").text)
+            self.assertIn(REQUEST, client.get(path).text)
+            self.assertIn("/commitments#add-commitment", goal_cards)
+            self.assertIn('id="add-commitment"', client.get("/commitments").text)
             _, outputs = self.run_task(client, "/commitments/morning-brief")
             self.assertEqual(outputs["read"]["goals"][0]["coverage"], "unlinked")
             self.assertIn("Consider linking a first step.", client.get("/").text)
@@ -81,7 +88,23 @@ class GoalJourneyTests(unittest.TestCase):
                 text=REQUEST, expected_revision=1, horizon="medium")).status_code, 200)
             self.assertNotIn("Consider linking a first step.", client.get("/").text)
             self.assertIn("Medium term", client.get("/").text)
+            # A changed horizon can contradict the original wording. Leave that visible.
+            edited = client.get("/").text.split('id="goals"', 1)[1].split("</section>", 1)[0]
+            self.assertIn(f">{REQUEST}</a>", edited)
             self.assertEqual(len(self.store.guidance_history(1)), 2)
+
+    def test_card_label_keeps_conditions_and_never_changes_model_guidance(self):
+        with self.app() as client:
+            for text, label in (
+                ("My long-term goal is to grow <R&D> in SF.", "Grow &lt;R&amp;D&gt; in SF"),
+                ("My long-term goal is to test. Wait for approval.", "My long-term goal is to test. Wait for approval."),
+                ("Remember my long-term goal is to teach if funded.", "Teach if funded"),
+            ):
+                self.assertEqual(client.post("/memory", data=dict(text=text, horizon="long")).status_code, 200)
+                self.assertIn(f">{label}</a>", client.get("/").text)
+                self.run_task(client, "/tasks", request="What should I focus on?")
+                self.assertEqual(self.model.current["guidance"]["items"][-1]["text"], text)
+            self.assertEqual(self.store.commitments_snapshot()["items"], [])
 
     def test_links_follow_current_revisions_but_history_stays_pinned(self):
         with self.app() as client:
@@ -120,7 +143,13 @@ class GoalJourneyTests(unittest.TestCase):
             home = client.get("/").text
             self.assertIn("All linked steps done", home)
             self.assertIn("/commitments/1#revision-2", home)
-            self.assertIn("/commitments/1#revision-1", client.get("/memory/1").text)
+            self.assertIn("/memory/1#linked-steps", home)
+            self.assertIn("/memory/3#linked-steps", home)
+            self.assertNotIn("/memory/2#linked-steps", home)
+            editor = client.get("/memory/1").text
+            self.assertIn('id="linked-steps" open', editor)
+            self.assertIn("/#goals", editor)
+            self.assertIn("/commitments/1#revision-1", editor)
             _, outputs = self.run_task(client, "/commitments/morning-brief")
             first = outputs["read"]["goals"][0]
             self.assertEqual(first["coverage"], "all_done")
