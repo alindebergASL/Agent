@@ -358,6 +358,11 @@ class CommitmentStore:
             if morning:
                 result["window"] = window
                 result["other_done_items"] = omitted_done
+            if morning or limit is not None:
+                from .guidance import active_goals
+                goals = active_goals(db)
+                if goals:
+                    result["goals"] = goals
             return result
 
     def commitment_history(self, item_id):

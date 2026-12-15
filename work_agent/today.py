@@ -64,6 +64,9 @@ def snapshot(db, tasks, now):
                           WHERE task_id=a.task_id AND name=a.name)
         ORDER BY a.rowid DESC LIMIT 4""").fetchall()
     has_commitments = db.execute("SELECT 1 FROM commitment_revisions LIMIT 1").fetchone() is not None
-    return dict(day=today, greeting=greeting, has_commitments=has_commitments,
+    goals = guidance.active_goals(db)
+    for goal in goals:
+        goal["coverage"] = guidance.goal_coverage(goal)
+    return dict(day=today, greeting=greeting, has_commitments=has_commitments, goals=goals,
                 questions=questions, active=active, waiting=waiting,
                 opened=opened, upcoming=upcoming, brief=brief, fresh=fresh, files=files)

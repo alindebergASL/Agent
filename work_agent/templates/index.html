@@ -59,6 +59,7 @@
     {% elif active %}Agent is tracking your work.
     {% elif waiting %}You’re waiting on {{ waiting|length }} commitment{{ 's' if waiting|length != 1 }}.
     {% else %}No outstanding questions.{% endif %}
+    {% if goals %}<a href="#goals">View goals</a>{% endif %}
     {% if files %}<a href="#recent">View recent files</a>{% endif %}
   </p>
 </header>
@@ -102,6 +103,10 @@
             <div class="eyebrow">In progress</div>
             <h3>{{ assignment(active[0]) }}</h3>
             {{ state(active[0]) }}
+          {% elif goals %}
+            <h3>Choose a next step for your goals</h3>
+            <p>Run a briefing for suggestions or link a commitment in Memory.</p>
+            <a href="#goals">Review your goals ↓</a>
           {% elif has_commitments or brief %}
             <h3>No open commitments</h3>
             <p>Run a briefing to review recent changes and completed work.</p>
@@ -111,7 +116,7 @@
             <div class="actions"><a class="primary" href="#request">New assignment</a><a href="{{ url_for('commitments') }}">My commitments ↗</a></div>
           {% endif %}
         </div>
-        {% if has_commitments or brief %}
+        {% if has_commitments or brief or goals %}
         <div class="review">
           <div>
             {% if brief %}<a href="{{ url_for('assignment', task_id=brief.task_id) }}">Last morning brief</a>{% if not fresh %} · Run again for updates{% endif %}
@@ -168,6 +173,7 @@
       {% endif %}
     </aside>
   </div>
+  {% if goals %}{% include 'today_goals.html' %}{% endif %}
   {% if not composing %}{% include 'assignment_form.html' %}{% endif %}
   <section id="history">
     <h2>Assignments</h2>

@@ -1,5 +1,5 @@
 {% macro scope(item) -%}
-  {%- if item.scope == "personal" -%}Personal
+  {%- if item.scope == "personal" -%}Personal{% if item.horizon %} · {{ item.horizon|capitalize }}-term goal{% endif %}
   {%- elif item.scope == "responsibility" -%}This responsibility · future editions
   {%- else -%}This assignment only
   {%- endif -%}
@@ -12,4 +12,34 @@
 {% macro field(label, draft) %}
 <label for="memory-text">{{ label }}</label>
 <textarea id="memory-text" name="text" rows="3" maxlength="500" required>{{ draft }}</textarea>
+{% endmacro %}
+
+{% macro goal_fields(draft) %}
+<div class="goal-editor">
+  <label for="horizon">Time horizon</label>
+  <select id="horizon" name="horizon">
+    <option value="">Preference or priority</option>
+    {% for horizon in horizons %}
+    <option value="{{ horizon }}"{% if draft.horizon == horizon %} selected{% endif %}>{{ horizon|capitalize }}-term goal</option>
+    {% endfor %}
+  </select>
+  <p class="help">Choose a goal to see it on Today. A time horizon doesn’t set a deadline.</p>
+  {% set selected = draft.commitment_ids|default([]) %}
+  <details{% if draft.horizon or selected %} open{% endif %}>
+    <summary>Link commitments to this goal</summary>
+    {% if choices %}
+    <p class="help" id="link-help">Choose up to {{ max_links }}. Clear all links to return to a preference or priority.</p>
+    <div class="goal-choices" role="group" aria-label="Linked commitments" aria-describedby="link-help">
+      {% for item in choices %}
+      <label>
+        <input type="checkbox" name="commitment_ids" value="{{ item.id }}"{% if item.id in selected %} checked{% endif %}>
+        <span>{{ item.title }}<small>#{{ item.id }} · {{ item.status|capitalize }}{% if item.owner %} · {{ item.owner }}{% endif %}{% if item.due_date %} · Due {{ item.due_date }}{% endif %}</small></span>
+      </label>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="help">You can save this goal now and link a <a href="{{ url_for('commitments') }}">commitment</a> later.</p>
+    {% endif %}
+  </details>
+</div>
 {% endmacro %}

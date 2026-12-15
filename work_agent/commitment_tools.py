@@ -3,6 +3,8 @@
 import json
 from urllib.parse import quote
 
+from .guidance import goal_coverage
+
 
 def schemas(tool):
     nullable = {"type": ["string", "null"]}
@@ -46,6 +48,17 @@ INSTRUCTIONS = (
     "action and why it matters, who owes what, and material changes since the previous review. "
     "Use today in the receipt for relative dates and link specific items with their item_url. " + REVIEW_EVIDENCE
 )
+
+GOAL_REVIEW = (
+    " Match goals in the first page to guidance.items by id and revision. The user's explicit links show "
+    "which commitments advance each goal, even outside the main list. Use goals to break real ties. "
+    "Respect current deadlines, dependencies and the user's explicit priorities first. A horizon is not a "
+    "deadline. Explain material tradeoffs and cite both goal_url and the linked item_url. If a goal has "
+    "no linked steps, only completed steps or is waiting on others, flag the most useful gap and suggest "
+    "one concrete next action as a proposal. Do not imply the goal is achieved, stalled or has no work "
+    "outside these links. Never invent an owner, a deadline, a link or a commitment."
+)
+
 
 REVIEW_INSTRUCTIONS = (
     "Give a concise personal chief-of-staff review based on read_commitments at offset 0. "
@@ -118,6 +131,15 @@ class CommitmentTools:
             result.update(window=data["window"], other_done_items=data["other_done_items"])
         if self.review:
             result.update(other_open_items=data["other_open_items"], remaining_changes=data["remaining_changes"])
+        if self.review and offset == 0 and data.get("goals"):
+            result["goals"] = [
+                {"id": goal["id"], "revision": goal["revision"], "horizon": goal["horizon"],
+                 "goal_url": f"/memory/{goal['id']}#revision-{goal['revision']}",
+                 "coverage": goal_coverage(goal),
+                 "links": [{**link, "item_url": f"/commitments/{link['id']}#revision-{link['revision']}"}
+                           for link in goal["links"]]}
+                for goal in data["goals"]
+            ]
         if max(len(data["items"]), len(data["changes"])) > end:
             result["next_offset"] = end
         else:

@@ -1,12 +1,21 @@
 {% extends "base.html" %}
-{% from "memory_fields.html" import scope, field with context %}
+{% from "memory_fields.html" import scope, field, goal_fields with context %}
 {% block title %}{{ scope(item) }} · Memory{% endblock %}
 {% block body %}
 <a class="back" href="{{ url_for('memory') }}">← Memory</a>
 <section class="panel">
   <h1>{{ scope(item) }}</h1>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
-  {% if unsaved %}<details open><summary>Your unsaved changes</summary><p class="prose">{{ unsaved }}</p></details>{% endif %}
+  {% if unsaved %}
+  <details open>
+    <summary>Your unsaved changes</summary>
+    <p class="prose">{{ unsaved.text }}</p>
+    {% if unsaved.horizon is defined %}
+      <p>{{ unsaved.horizon|capitalize ~ '-term goal' if unsaved.horizon else 'Ordinary guidance' }}
+        · Linked commitments {{ unsaved.commitment_ids|join(', ') or 'none' }}</p>
+    {% endif %}
+  </details>
+  {% endif %}
   {% if item.retired %}
   <p>Retired. Agent no longer receives this as guidance.</p>
   {% else %}
@@ -19,7 +28,8 @@
   {% endif %}
   <form action="{{ url_for('edit_memory', item_id=item.id) }}" method="post">
     <input type="hidden" name="expected_revision" value="{{ item.revision }}">
-    {{ field("Guidance", draft) }}
+    {{ field("Guidance", draft.text) }}
+    {% if item.scope == "personal" %}{{ goal_fields(draft) }}{% endif %}
     <button type="submit">Save changes</button>
   </form>
   <form class="watch-controls" action="{{ url_for('retire_memory', item_id=item.id) }}" method="post">
@@ -36,6 +46,13 @@
     <h3>Revision {{ row.revision }} · {{ 'Retired' if row.retired else 'Saved' }}</h3>
     <p class="help">{{ format_pacific(row.updated_at) }}</p>
     <p class="prose">{{ row.text }}</p>
+    {% if row.horizon %}
+    <p class="help">{{ row.horizon|capitalize }}-term goal · {{ 'Links at this revision' if row.links else 'No linked commitments' }}</p>
+    {% for link in row.links %}
+      <p class="help"><a href="{{ url_for('commitment_detail', item_id=link.id) }}#revision-{{ link.revision }}">{{ link.title }}</a>
+        · {{ link.status|capitalize }} · Revision {{ link.revision }}</p>
+    {% endfor %}
+    {% endif %}
     {% if row.source_task_id %}
     <p class="help"><a href="{{ url_for('assignment', task_id=row.source_task_id) }}#turn-{{ row.source_turn_id }}">Source request</a></p>
     {% if row.excerpt != row.text %}<p class="help prose">{{ row.excerpt }}</p>{% endif %}

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "memory_fields.html" import scope, field with context %}
+{% from "memory_fields.html" import scope, field, goal_fields with context %}
 {% block title %}Memory · Work Agent{% endblock %}
 {% block body %}
 <a class="back" href="{{ url_for('index') }}">← Assignments</a>
@@ -7,11 +7,12 @@
   <h1>Memory</h1>
   <p>Tell Agent what matters in an assignment or follow-up. For a weekly brief, say “Lead with risks for this edition only” or “Lead with risks in every future edition.”</p>
   <p class="help">All active personal guidance goes to the model for assignments, recurring work and commitment reviews. Leave out secrets. Keep project details in <a href="{{ url_for('project_notes') }}">Project notes</a>.</p>
-  <details class="memory-add"{% if error or not items %} open{% endif %}>
-    <summary>Add personal guidance</summary>
+  <details id="add-goal" class="memory-add"{% if error or not items or request.query_params.get("goal") %} open{% endif %}>
+    <summary>Add personal guidance or a goal</summary>
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
     <form action="{{ url_for('add_memory') }}" method="post">
-      {{ field("One goal, priority or preference", draft) }}
+      {{ field("One goal, priority or preference", draft.text) }}
+      {{ goal_fields(draft) }}
       <button type="submit">Save personal guidance</button>
     </form>
   </details>

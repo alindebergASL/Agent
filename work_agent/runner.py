@@ -1080,6 +1080,8 @@ def run_assignment(
     if review:
         instructions = (commitment_tools.MORNING_BRIEF_INSTRUCTIONS if commitments.morning_brief
                         else commitment_tools.REVIEW_INSTRUCTIONS)
+        if guidance and any(item.get("horizon") for item in guidance["items"]):
+            instructions += commitment_tools.GOAL_REVIEW
     elif commitments:
         instructions += commitment_tools.INSTRUCTIONS
 
