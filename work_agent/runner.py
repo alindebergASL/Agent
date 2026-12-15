@@ -1074,8 +1074,11 @@ def run_assignment(
         instructions += CONNECTED_SOURCE_INSTRUCTIONS
 
     review = commitments is not None and commitments.review
-    if commitments:
-        instructions = commitment_tools.REVIEW_INSTRUCTIONS if review else instructions + commitment_tools.INSTRUCTIONS
+    if review:
+        instructions = (commitment_tools.MORNING_BRIEF_INSTRUCTIONS if commitments.morning_brief
+                        else commitment_tools.REVIEW_INSTRUCTIONS)
+    elif commitments:
+        instructions += commitment_tools.INSTRUCTIONS
 
     retrieved_scripts = {}
 
@@ -1331,7 +1334,8 @@ def run_assignment(
                 if requested_verification or finalizing:
                     raise AssignmentError("The review did not read the commitment snapshot.")
                 history.append({"type": "message", "role": "developer", "content":
-                                "Read the current commitment review at offset zero before reporting."})
+                                "Read the commitment snapshot from offset zero and follow every "
+                                "returned next_offset before reporting."})
                 requested_verification = True
                 continue
             if answer and (watch or unread_answer_sources):

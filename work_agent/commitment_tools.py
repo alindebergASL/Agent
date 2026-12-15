@@ -7,7 +7,7 @@ from urllib.parse import quote
 def schemas(tool):
     nullable = {"type": ["string", "null"]}
     return (
-        tool("read_commitments", "Read current commitments and changes since the last completed review. "
+        tool("read_commitments", "Read current commitments and the changes covered by this review. "
              "Start at offset zero and follow next_offset.", {"offset": {"type": "integer"}}),
         tool("stage_commitment", "Stage one commitment for publication when this turn completes. "
              "For a new item supply a title, owner when known, and initial status. For edits use the "
@@ -56,16 +56,40 @@ REVIEW_INSTRUCTIONS = (
     "If there are no open actions or changes, say so. " + REVIEW_EVIDENCE
 )
 
+MORNING_BRIEF_INSTRUCTIONS = (
+    "Write a concise morning brief across the user's tracked commitments. Call read_commitments at "
+    "offset 0 and follow every next_offset before answering. State the reporting window. When "
+    "window.previous_brief_task_id is present, report changes since the last revision covered by that "
+    "morning brief, including any backlog. Otherwise they start at midnight on window.since_date "
+    "in window.timezone. Use today for relative dates. "
+    "Lead with the decision or newly actionable task that most needs attention across projects. "
+    "Explain what it unblocks. Use project names supported by titles or source text, including a "
+    "project named in the upload's source_first_line. "
+    "Use changes and their previous values for additions, completions, handoffs and edited deadlines. "
+    "Use items for current status and priorities because historical changes may have been superseded. "
+    "When a prerequisite is now done, describe the dependent open work that can proceed. "
+    "If a completion has prior_open_evidence, use its cited revision for the earlier dependency "
+    "and the completed revision for the decision. "
+    "Keep completed decisions out of outstanding asks. Identify who still owes the user what. "
+    "If changes is empty across all pages, say there are no new changes and distinguish continuing "
+    "priorities. If other_open_items is positive, state how many open or waiting items fall outside "
+    "the current selection. If remaining_changes is positive, state how many revisions remain for "
+    "another brief. Each brief continues through the outstanding changes. "
+    "Link decisions, waiting items and material changes to their exact item_url revisions. "
+    + REVIEW_EVIDENCE
+)
+
 PAGE_SIZE = 20
 
 
 class CommitmentTools:
-    def __init__(self, store, task_id, turn_id, today, *, review=False):
+    def __init__(self, store, task_id, turn_id, today, *, review=False, morning_brief=False):
         self.store = store
         self.task_id = task_id
         self.turn_id = turn_id
         self.today = today
-        self.review = review
+        self.review = review or morning_brief
+        self.morning_brief = morning_brief
         self.snapshot = None
         self.complete_read = False
 
@@ -73,8 +97,12 @@ class CommitmentTools:
         if type(offset) is not int or (offset != 0 and not any(p.get("next_offset") == offset for p in prior_pages)):
             raise ValueError("Start at offset zero or use the next_offset returned by an earlier read.")
         if self.snapshot is None:
-            self.snapshot = (self.store.commitment_review_snapshot(PAGE_SIZE) if self.review
-                             else self.store.commitments_snapshot())
+            if self.morning_brief:
+                self.snapshot = self.store.morning_brief_snapshot(self.today)
+            elif self.review:
+                self.snapshot = self.store.commitment_review_snapshot(PAGE_SIZE)
+            else:
+                self.snapshot = self.store.commitments_snapshot()
         data = self.snapshot
         end = offset + PAGE_SIZE
         result = {key: data[key] for key in ("cursor", "reviewed_cursor")}
@@ -83,8 +111,11 @@ class CommitmentTools:
                 {**row, "item_url": f"/commitments/{row['id']}#revision-{row['revision']}"}
                 for row in data[key][offset:end]
             ]
-        self.store.add_commitment_review_context([*result["items"], *result["changes"]])
+        self.store.add_commitment_review_context([*result["items"], *result["changes"]],
+                                                 morning_brief=self.morning_brief)
         result["today"] = self.today
+        if self.morning_brief:
+            result.update(window=data["window"], other_done_items=data["other_done_items"])
         if self.review:
             result.update(other_open_items=data["other_open_items"], remaining_changes=data["remaining_changes"])
         if max(len(data["items"]), len(data["changes"])) > end:

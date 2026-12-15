@@ -9,6 +9,7 @@ from tests.quote_fixture import answer, call, tool_outputs
 from tests.test_runner_review import completed
 from work_agent.commitment_tools import CommitmentTools, PAGE_SIZE
 from work_agent.runner import AssignmentError, run_assignment
+from work_agent.scheduling import PACIFIC, utc_now
 from work_agent.storage import Store
 
 
@@ -115,6 +116,43 @@ class CommitmentToolTests(TestCase):
         self.assertEqual(outputs["more"]["items"][0]["item_url"], f"/commitments/{PAGE_SIZE+1}#revision-2")
         self.store.record_commitment_review_read.assert_not_called()
         self.store.commitments_snapshot.assert_called_once_with()
+
+    def test_morning_brief_reads_every_selected_page_and_keeps_later_edits_for_next_brief(self):
+        store = Store(Path(self.enterContext(TemporaryDirectory())))
+        store.initialize()
+        for index in range(PAGE_SIZE + 1):
+            item = store.save_commitment({"title": f"Send update {index}"})
+        today = utc_now().astimezone(PACIFIC).date().isoformat()
+        task = store.start_commitment_review(kind="morning")
+        self.assertEqual(store.claim(), task)
+        turn = store.get_run(task)["turn_id"]
+        tools = CommitmentTools(store, task, turn, today, morning_brief=True)
+        self.model.respond.side_effect = [
+            completed(call("first", "read_commitments", offset=0)),
+            completed(answer("Premature summary.")),
+            completed(call("last", "read_commitments", offset=PAGE_SIZE)),
+            completed(answer("Covered every page.")),
+        ]
+
+        def record(step):
+            self.records.append(step)
+            if step.get("type") == "function_call_output" and step["call_id"] == "first":
+                store.save_commitment({"status": "done"}, item_id=item["id"], expected_revision=1)
+
+        result = run_assignment(self.model, "What changed since yesterday?", {}, Mock(), Mock(),
+                                record, commitments=tools)
+        self.assertEqual(result, "Covered every page.")
+        pages = tool_outputs(self.records)
+        self.assertEqual(pages["first"]["next_offset"], PAGE_SIZE)
+        self.assertNotIn("next_offset", pages["last"])
+        self.assertEqual(pages["last"]["window"], pages["first"]["window"])
+        self.assertEqual(pages["last"]["items"][0]["status"], "open")
+        self.assertEqual(pages["last"]["changes"][0]["revision"], 1)
+        store.complete(task, result, turn_id=turn)
+        next_brief = store.morning_brief_snapshot(today)
+        self.assertEqual(next_brief["window"]["previous_brief_task_id"], task)
+        self.assertEqual([(row["id"], row["status"]) for row in next_brief["changes"]],
+                         [(item["id"], "done")])
 
     def test_large_review_finds_last_open_item_and_consumes_only_covered_changes(self):
         directory = self.enterContext(TemporaryDirectory())

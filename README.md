@@ -67,6 +67,10 @@ Open **My commitments** to record something you owe, track a promised delivery, 
 
 Choose **What needs my attention today?** to see your next action, who you are waiting on, and changes since your last completed review from this page. A review covers up to 20 active items and 20 changes. If more changes remain, run the review again for the next batch. A commitment can stay open after the assignment that recorded it finishes. [Try the same-day meeting and follow-up](examples/commitments/README.md).
 
+Choose **What changed since yesterday?** or type that question as a new assignment to get a morning brief across your tracked commitments. It identifies what changed, which decision or action you can take now, what it unblocks, and who still owes you something. The first brief starts at midnight at the beginning of yesterday, Pacific time. Later briefs pick up after the last completed morning brief, including after a missed day or app restart. Open **Last morning brief** to reread it.
+
+Each brief can cover 60 new revisions and draw context from 40 open or waiting commitments and the 20 most recently completed items. If more revisions are waiting, run another brief to pick up where this one stopped. [Try the two-project walkthrough](examples/commitments/README.md#morning-brief-across-two-projects).
+
 ## Run a weekly responsibility on demand
 
 Open **Weekly responsibility** and choose **Run now** to queue an assignment using the saved request. The next weekly run stays at its scheduled time. If an on-demand assignment is still queued, running, or waiting for your input, **Run now** opens that assignment.
