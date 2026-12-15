@@ -57,9 +57,9 @@ class CalculationEvidenceTests(unittest.TestCase):
             response(call("upload", "read_file", file_id=name, start_line=1, line_count=1),
                      call("revision", "read_saved_artifact", name=name, start_line=1, line_count=1)),
             response(call("change", "calculate_with_evidence", expression="new - old", inputs=[
-                {"name": "old", "value": "100", "source_url": "../uploads/price.csv#L1",
+                {"name": "old", "value": "100", "source_url": "../uploads/price.csv#L1", "csv_column": 1,
                  "interpretation": "Original estimate"},
-                {"name": "new", "value": "1200", "source_url": "../artifacts/price.csv?revision=2#L1",
+                {"name": "new", "value": "1200", "source_url": "../artifacts/price.csv?revision=2#L1", "csv_column": 2,
                  "interpretation": "Revised estimate"}], conditions=[])),
             response(answer("The estimate increased by 1,100.")),
         ]

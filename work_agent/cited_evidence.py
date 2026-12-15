@@ -35,13 +35,19 @@ def remember_lines(receipts, tool, result):
     if tool == "read_line_range" and result.get("text"):
         url = result["evidence_url"]
         segment = {key: result[key] for key in ("text", "start_char", "end_char", "numeric_values")}
+        if "csv_columns" in result:
+            segment["csv_columns"] = result["csv_columns"]
         merge_lines(receipts, {url: (result["file_id"], [segment])})
     if result.get("lines"):
         for url in line_source_urls(tool, result):
             for line in result["lines"]:
                 if line.get("has_text") is False:
                     continue
-                receipts[url + line_suffix(line)] = (result["file_id"], line["text"])
+                content = line["text"]
+                if line.get("incomplete_csv_record"):
+                    # Still usable for text evidence. No column can be assigned on a partial record.
+                    content = [{"text": content, "start_char": 0, "end_char": len(content), "numeric_values": []}]
+                receipts[url + line_suffix(line)] = (result["file_id"], content)
 
 
 def merge_lines(receipts, delivered):

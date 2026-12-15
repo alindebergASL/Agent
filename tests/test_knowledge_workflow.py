@@ -41,9 +41,9 @@ def calculate(receipt, shipments, side):
     url = row_url(receipt)
     return call(f"total_{shipments}_{side}", "calculate_with_evidence",
                 expression=f"10*price+{quote.multiplier(shipments)}*freight", conditions=[],
-                inputs=[{"name": "price", "value": str(quote.unit_price), "source_url": url,
+                inputs=[{"name": "price", "value": str(quote.unit_price), "source_url": url, "csv_column": 4,
                          "interpretation": "Quoted unit price in USD"},
-                        {"name": "freight", "value": str(quote.freight), "source_url": url,
+                        {"name": "freight", "value": str(quote.freight), "source_url": url, "csv_column": 5,
                          "interpretation": "Freight in USD " + quote.freight_basis}])
 
 

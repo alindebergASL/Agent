@@ -14,7 +14,9 @@ from openai import APIError, OpenAI
 from .methods import method_page
 from .artifact_preview import ARTIFACT_NAME
 from .delivery_requests import explicit_outputs
-from .calculation_evidence import CONDITION_PROPERTIES, INPUT_PROPERTIES, calculate_with_evidence, range_values
+from .calculation_evidence import (
+    CONDITION_PROPERTIES, INPUT_PROPERTIES, calculate_with_evidence, incomplete_csv_lines, range_values,
+)
 from . import commitment_tools, cited_evidence, evidence_changes, guidance_tool, memory_context, note_tools
 from . import repair_proposals, watch_assessment, workbench_tool
 from .research import WEB_SEARCH_TOOL, web_search_observations
@@ -64,7 +66,8 @@ INSTRUCTIONS = (
     "When several uploaded files need independent initial reads, use one hosted program "
     "to batch the reads with read_file. Keep file IDs and line numbers in the program "
     "result. Use direct calls for single reads and when independent batching does not help. "
-    "Call calculate and write_artifact directly. "
+    "Call calculate, calculate_with_evidence and write_artifact directly. "
+    "Hosted programs cannot call these tools, even after a batch of reads. "
     "When a document controls a decision, quote or cite its operative condition next to the "
     "action it controls. Account for scope, exceptions and effective dates. When evidence "
     "changes, revisit affected conclusions, explain whether each changes or holds and why, "
@@ -268,11 +271,16 @@ TOOLS = [
     ),
     _tool(
         "calculate_with_evidence",
-        "Calculate with source-backed variables. Bind each named value to a numbered line from an "
+        "Direct calls only. Hosted programs cannot call calculate_with_evidence. "
+        "Bind each named value to a numbered line from an "
         "earlier read, explaining the condition that governs its use. Use the exact evidence_url for each PDF line. "
         "For other current uploads use "
         "../uploads/URL-encoded-filename#LN, for other pinned sources use revision_url#LN, and for "
         "current published files use ../artifacts/URL-encoded-filename?revision=R#LN. "
+        "For CSV, read the header to identify the quantity or price field, then set csv_column to its "
+        "1-based position on the data row. For id,count use 2 for count. Never use an ID as a "
+        "quantity. You must match identifiers and choose the rows. The calculator checks numeric "
+        "evidence in the selected fields. CSV records must occupy a single line. For other formats set csv_column to null. "
         "Include additional governing passages in conditions, even when they contain no numbers.",
         {"expression": {"type": "string"}, "inputs": {"type": "array", "items": {
             "type": "object", "properties": INPUT_PROPERTIES, "required": list(INPUT_PROPERTIES),
@@ -603,6 +611,11 @@ def _read_file(uploads: Mapping[str, str], file_id: str, start_line: int, line_c
             break
         result.append({"number": number, "text": line})
         remaining -= len(line)
+    if file_id.lower().endswith(".csv") and result:
+        incomplete = incomplete_csv_lines(lines, start_line, result[-1]["number"])
+        for row in result:
+            if row["number"] in incomplete:
+                row["incomplete_csv_record"] = True
     return {"file_id": file_id, "lines": result, "total_lines": len(lines)}
 
 
@@ -646,7 +659,12 @@ def _line_range(content, filename, base, layout, line_number, start_char, char_c
             raise ValueError("This PDF page has no extracted text.")
         result["page"] = page["number"]
     result["evidence_url"] = base + cited_evidence.line_suffix(result)
-    result["numeric_values"] = range_values(filename, line, start_char, end)
+    if filename.lower().endswith(".csv"):
+        result["csv_columns"] = {}
+        if incomplete_csv_lines(lines, line_number, line_number):
+            result.update(incomplete_csv_record=True, numeric_values=[])
+            return result
+    result["numeric_values"] = range_values(filename, line, start_char, end, csv_columns=result.get("csv_columns"))
     return result
 
 

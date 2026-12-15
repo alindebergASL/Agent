@@ -53,6 +53,24 @@
     <h3>{{ "Question" if turn.status in ("waiting", "stopped") else "Result" }}</h3>
     <div class="artifact-markdown">{{ turn.response | assignment_markdown(task.id, turn.published_revisions) | safe }}</div>
     {% endif %}
+    {% if turn.csv_calculations %}
+    <details class="csv-calculations">
+      <summary>CSV calculations ({{ turn.csv_calculations|length }})</summary>
+      {% for calculation in turn.csv_calculations %}
+      <div><code>{{ calculation.expression }} = <strong>{{ calculation.result }}</strong></code></div>
+      <ul>{% for field in calculation.fields %}
+        <li><code>{{ field.name }} = {{ field.value }}</code> · {{ field.interpretation }}
+          <a class="help" href="{{ field.href }}">
+            <span>{{ field.filename }}{% if field.revision %} revision {{ field.revision }}{% endif %} · line {{ field.line }} · column {{ field.column }}</span>
+            {% if field.cell %}<span class="csv-field">
+              {% if field.first_row %}Row 1 · <bdi>{{ field.first_row }}</bdi> → {% else %}Field {% endif %}<mark>{{ field.cell }}</mark>
+            </span>{% endif %}
+          </a>
+        </li>
+      {% endfor %}</ul>
+      {% endfor %}
+    </details>
+    {% endif %}
     {% for item in task.guidance_changes if item.source_turn_id == turn.id %}
     <div class="memory-change">
       <strong>{{ 'Retired from memory' if item.retired else 'Saved to memory' }}</strong> · {{ revision(item) }}
