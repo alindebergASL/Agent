@@ -50,6 +50,10 @@ class ProgrammaticTests(unittest.TestCase):
             self.assertIn({"type": "programmatic_tool_calling"}, tools)
             read_tool = next(tool for tool in tools if tool.get("name") == "read_file")
             self.assertEqual(read_tool["allowed_callers"], ["direct", "programmatic"])
+            calculator = next(tool for tool in tools if tool.get("name") == "calculate_with_evidence")
+            self.assertNotIn("programmatic", calculator.get("allowed_callers", []))
+            self.assertIn("Direct calls only", calculator["description"])
+            self.assertRegex(instructions, r"\bCall [^.]*calculate_with_evidence[^.]* directly\.")
             return {"status": "completed", "output": next(responses)}
 
         model = Mock()

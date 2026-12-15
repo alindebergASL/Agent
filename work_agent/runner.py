@@ -66,7 +66,8 @@ INSTRUCTIONS = (
     "When several uploaded files need independent initial reads, use one hosted program "
     "to batch the reads with read_file. Keep file IDs and line numbers in the program "
     "result. Use direct calls for single reads and when independent batching does not help. "
-    "Call calculate and write_artifact directly. "
+    "Call calculate, calculate_with_evidence and write_artifact directly. "
+    "Hosted programs cannot call these tools, even after a batch of reads. "
     "When a document controls a decision, quote or cite its operative condition next to the "
     "action it controls. Account for scope, exceptions and effective dates. When evidence "
     "changes, revisit affected conclusions, explain whether each changes or holds and why, "
@@ -270,14 +271,16 @@ TOOLS = [
     ),
     _tool(
         "calculate_with_evidence",
-        "Calculate with source-backed variables. Bind each named value to a numbered line from an "
+        "Direct calls only. Hosted programs cannot call calculate_with_evidence. "
+        "Bind each named value to a numbered line from an "
         "earlier read, explaining the condition that governs its use. Use the exact evidence_url for each PDF line. "
         "For other current uploads use "
         "../uploads/URL-encoded-filename#LN, for other pinned sources use revision_url#LN, and for "
         "current published files use ../artifacts/URL-encoded-filename?revision=R#LN. "
         "For CSV, read the header to identify the quantity or price field, then set csv_column to its "
         "1-based position on the data row. For id,count use 2 for count. Never use an ID as a "
-        "quantity. CSV records must occupy a single line. For all other formats set csv_column to null. "
+        "quantity. You must match identifiers and choose the rows. The calculator checks numeric "
+        "evidence in the selected fields. CSV records must occupy a single line. For other formats set csv_column to null. "
         "Include additional governing passages in conditions, even when they contain no numbers.",
         {"expression": {"type": "string"}, "inputs": {"type": "array", "items": {
             "type": "object", "properties": INPUT_PROPERTIES, "required": list(INPUT_PROPERTIES),

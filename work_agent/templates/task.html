@@ -58,7 +58,12 @@
       <div><code>{{ calculation.expression }} = <strong>{{ calculation.result }}</strong></code></div>
       <ul>{% for field in calculation.fields %}
         <li><code>{{ field.name }} = {{ field.value }}</code> · {{ field.interpretation }}
-          <div class="help"><a href="{{ field.href }}">{{ field.filename }}{% if field.revision %} revision {{ field.revision }}{% endif %} · line {{ field.line }}</a> · column {{ field.column }}</div>
+          <a class="help" href="{{ field.href }}">
+            <span>{{ field.filename }}{% if field.revision %} revision {{ field.revision }}{% endif %} · line {{ field.line }} · column {{ field.column }}</span>
+            {% if field.cell %}<span class="csv-field">
+              {% if field.first_row %}Row 1 · <bdi>{{ field.first_row }}</bdi> → {% else %}Field {% endif %}<mark>{{ field.cell }}</mark>
+            </span>{% endif %}
+          </a>
         </li>
       {% endfor %}</ul>
       {% endfor %}

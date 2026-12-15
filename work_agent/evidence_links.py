@@ -289,7 +289,10 @@ def add_csv_calculations(connection, task_id, by_turn, prior):
                 continue
             column = item.get("csv_column")
             if type(column) is int and column > 0 and (source := _csv_row(item.get("source_url"), task_id, pins)):
+                cell = item.get("source_field")
                 fields.append({**source, "column": column, "name": item["name"], "value": item["source_value"],
+                               "first_row": item.get("column_first_row"),
+                               "cell": cell if isinstance(cell, str) and len(cell) <= 120 else None,
                                "interpretation": item["interpretation"]})
         if fields:
             by_turn[turn_id].setdefault("csv_calculations", []).append({

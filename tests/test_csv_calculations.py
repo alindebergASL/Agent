@@ -54,12 +54,26 @@ class CSVCalculationTests(unittest.TestCase):
         out = run(uploads, reads, [*calculations, calc("padded", 4, "000731", csv_column=1)])
         self.assertEqual([out[order]["result"] for order in orders], ["7", "2", "0"])
         for order, rows in orders.items():
+            self.assertEqual([item["column_first_row"] for item in out[order]["inputs"]],
+                             [uploads[file + ".csv"].splitlines()[0].split(",")[1] for file, _, _ in rows])
             self.assertEqual(
                 [(item["source_url"], item["csv_column"], item["source_text"], item["source_field"])
                  for item in out[order]["inputs"]],
                 [(f"../uploads/{file}.csv#L{line}", 2, f"{order},{value}", value) for file, line, value in rows],
             )
         self.assertIn("error", out["padded"])
+
+    def test_column_context_needs_a_complete_matching_first_row_from_the_same_read_source(self):
+        for header, expected in [('code,"received, total"', 'received, total'),
+                                 ("code,received,adjustment", None), ("code,code", None), ("code,", None)]:
+            with self.subTest(header=header):
+                out = run(header + "\n000731,8",
+                          [call("both", "read_file", file_id="warehouse.csv", start_line=1, line_count=2)],
+                          [calc("result", 2, csv_column=2)])
+                self.assertEqual(out["result"]["inputs"][0].get("column_first_row"), expected)
+        out = run("code,received\n000731,8", [read(1, start=0, count=8), read(2)],
+                  [calc("result", 2, csv_column=2)])
+        self.assertNotIn("column_first_row", out["result"]["inputs"][0])
 
     def test_order_id_cannot_substitute_for_received_quantity(self):
         example = NEXT_DELIVERY / "warehouse.csv"
@@ -78,6 +92,7 @@ class CSVCalculationTests(unittest.TestCase):
                 binding, = out["valid"]["inputs"]
                 self.assertEqual(binding["csv_column"], 2)
                 self.assertEqual(binding["source_text"], "000731,8")
+                self.assertNotIn("column_first_row", binding)
 
     def test_csv_column_must_be_an_existing_positive_integer(self):
         invalid = [None, 0, -1, "2", True, 2.0, 3]

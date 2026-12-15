@@ -78,7 +78,7 @@ class CSVReceiptTests(unittest.TestCase):
         data = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with TestClient(create_app(data, model)) as client:
             response = client.post("/tasks", data={"request": "Save orders.csv."}, follow_redirects=False,
-                                   files={"files": (name, b"order,received\n000731,8", "text/csv")})
+                                   files={"files": (name, b"order,<received>\n000731,8", "text/csv")})
             url = urlsplit(response.headers["location"]).path
             self.assertNotIn("CSV calculations", self.completed(client, url))
             reply = client.post(url + "/follow-up", data={"request": "How many remain?"}, follow_redirects=False)
@@ -89,6 +89,11 @@ class CSVReceiptTests(unittest.TestCase):
             self.assertIn("ordered - received = <strong>7</strong>", follow_up)
             self.assertIn("received = 8", follow_up)
             self.assertIn("column 2", follow_up)
+            self.assertIn("<bdi>ordered</bdi>", follow_up)
+            self.assertIn("<bdi>&lt;received&gt;</bdi>", follow_up)
+            self.assertIn("<mark>15</mark>", follow_up)
+            self.assertIn("<mark>8</mark>", follow_up)
+            self.assertNotIn("<mark>000731</mark>", follow_up)
             self.assertIn("Received &lt;script&gt;", follow_up)
             self.assertNotIn("<script>alert(1)", follow_up)
             self.assertNotIn("outside.invalid", follow_up)

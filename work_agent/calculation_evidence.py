@@ -5,6 +5,8 @@ from bisect import bisect_left
 import re
 from decimal import Decimal
 
+from .method_scripts import csv_columns
+
 
 INPUT_PROPERTIES = {key: {"type": "string"} for key in ("name", "value", "source_url", "interpretation")}
 INPUT_PROPERTIES["csv_column"] = {
@@ -177,7 +179,7 @@ def _csv_literal(value, supplied, candidates):
     return None
 
 
-def _csv_binding(item, line, value):
+def _csv_binding(item, line, value, receipts):
     column = item.get("csv_column")
     if type(column) is not int or not 1 <= column < 2**63:
         raise ValueError("Provide csv_column, the 1-based position of the CSV field containing this value.")
@@ -198,7 +200,19 @@ def _csv_binding(item, line, value):
         cell = cells[column - 1]
         match = _csv_literal(value, item["value"], (v for v, _, _ in numeric_matches(cell)))
         if match is not None:
-            return dict(item, source_text=line, source_field=cell, source_value=match)
+            binding = dict(item, source_text=line, source_field=cell, source_value=match)
+            # Column context is optional. Only use a complete first row already
+            # read from this exact source, including its revision or pin.
+            url = item["source_url"]
+            first_url = url.partition("#")[0] + "#L1"
+            if first_url != url and first_url in receipts and isinstance(receipts[first_url][1], str):
+                try:
+                    labels = csv_columns(receipts[first_url][1].encode("utf-8"))
+                except ValueError:
+                    return binding
+                if len(labels) == len(cells) and len(labels[column - 1]) <= 100:
+                    binding["column_first_row"] = labels[column - 1]
+            return binding
     raise ValueError(f"Read the complete value for {item['name']} in CSV column {column} and check the field.")
 
 
@@ -222,7 +236,7 @@ def calculate_with_evidence(expression, inputs, receipts, calculate, conditions=
         filename, line = receipts[url]
         value = Decimal(literal)
         if filename.lower().endswith(".csv"):
-            bindings.append(_csv_binding(item, line, value))
+            bindings.append(_csv_binding(item, line, value, receipts))
             values[name] = value
             continue
         if item.get("csv_column") is not None:
