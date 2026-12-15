@@ -31,6 +31,7 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .notice { background: #fff4da; padding: .6rem .8rem; border-radius: .4rem; }
 .heading, .entries li { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
 .assignment-nav, .schedule-fields { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.assignment-nav { margin-bottom: 1rem; }
 .schedule-fields select, .schedule-fields input { border: 1px solid #9ca896; border-radius: .4rem; padding: .45rem .65rem; font: inherit; }
 .responsibility-form button { margin-top: .75rem; }
 .method-scripts { margin: 0 0 1rem; min-width: 0; border: 1px solid var(--line); border-radius: .4rem; }
@@ -68,3 +69,9 @@ li + li { margin-top: .2rem; }
 .commitment-fields > div { min-width: 0; }
 .method-form .commitment-fields input[type=text], .commitment-fields input[type=date], .commitment-fields select { margin: .3rem 0 0; padding: .45rem .65rem; max-width: 100%; }
 .entries form { flex-shrink: 0; }
+
+.memory-change { margin-top: .75rem; padding: .7rem 1rem; background: var(--paper); border-left: .2rem solid var(--accent); }
+.memory-add { margin-top: 1rem; }
+.memory-add summary, .memory-context summary { color: var(--accent); cursor: pointer; }
+.memory-add summary { font-weight: 600; margin-bottom: .65rem; }
+.turn:target { background: var(--paper); outline: .3rem solid var(--paper); }

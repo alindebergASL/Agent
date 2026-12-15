@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "memory_fields.html" import scope, field with context %}
+{% block title %}Memory · Work Agent{% endblock %}
+{% block body %}
+<a class="back" href="{{ url_for('index') }}">← Assignments</a>
+<section class="panel">
+  <h1>Memory</h1>
+  <p>Tell Agent what matters in an assignment or follow-up. For a weekly brief, say “Lead with risks for this edition only” or “Lead with risks in every future edition.”</p>
+  <p class="help">All active personal guidance goes to the model for assignments, recurring work and commitment reviews. Leave out secrets. Keep project details in <a href="{{ url_for('project_notes') }}">Project notes</a>.</p>
+  <details class="memory-add"{% if error or not items %} open{% endif %}>
+    <summary>Add personal guidance</summary>
+    {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+    <form action="{{ url_for('add_memory') }}" method="post">
+      {{ field("One goal, priority or preference", draft) }}
+      <button type="submit">Save personal guidance</button>
+    </form>
+  </details>
+</section>
+{% set active = items|rejectattr("retired")|list %}
+{% for key, heading in [('personal', 'Personal'), ('responsibility', 'Recurring responsibilities'), ('assignment', 'Individual assignments'), ('retired', 'Retired')] %}
+{% set group = items|selectattr("retired")|list if key == "retired" else active|selectattr("scope", "equalto", key)|list %}
+{% if group %}
+<section class="panel">
+  <h2>{{ heading }}</h2>
+  {% if key == "assignment" %}<p class="help">For weekly work, these instructions stay with just one edition.</p>{% endif %}
+  {% if key == "retired" %}<p class="help">Kept for history. Agent no longer receives these as guidance.</p>{% endif %}
+  <ul class="entries">
+    {% for item in group|reverse %}
+    <li data-memory-id="{{ item.id }}">
+      <div>
+        <a href="{{ url_for('memory_detail', item_id=item.id) }}">{{ item.text }}</a>
+        <div class="help">{{ scope(item) }}{% if item.schedule_id %} · Schedule {{ item.schedule_id }}{% endif %} · Revision {{ item.revision }}
+          {% if item.source_task_id %} · <a href="{{ url_for('assignment', task_id=item.source_task_id) }}#turn-{{ item.source_turn_id }}">Source request</a>
+          {% elif item.task_id %} · <a href="{{ url_for('assignment', task_id=item.task_id) }}">Open assignment</a>{% endif %}
+        </div>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endfor %}
+{% endblock %}

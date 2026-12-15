@@ -8,6 +8,7 @@ Suppose a handbook requires manager approval at two labs. An approved addendum e
 
 | Workspace object | How it is used |
 | --- | --- |
+| [Personal and scoped guidance](standing-guidance.md) | Supply the user's active preferences, goals and instructions to assignments and reviews. A weekly change can follow its schedule or stay with just one edition. |
 | Original upload or published artifact revision | Preserve its bytes and identity. Search across full supported text, including PDF pages, CSV rows and Markdown sections. Open a numbered passage before using it as evidence. |
 | Evidence relationship | Link two exact source lines. Record whether one supersedes, qualifies or contradicts the other, where the relationship applies and why. A later timestamp on its own is insufficient evidence of replacement. |
 | Decision or project note | Store claims with their source links. Each published revision can explain what changed and link a replacement claim to its predecessor. Historical revisions and user edits remain inspectable. |

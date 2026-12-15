@@ -1,0 +1,15 @@
+{% macro scope(item) -%}
+  {%- if item.scope == "personal" -%}Personal
+  {%- elif item.scope == "responsibility" -%}This responsibility · future editions
+  {%- else -%}This assignment only
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro revision(item) -%}
+<a href="{{ url_for('memory_detail', item_id=item.id) }}#revision-{{ item.revision }}">{{ scope(item) }} · Revision {{ item.revision }}</a>
+{%- endmacro %}
+
+{% macro field(label, draft) %}
+<label for="memory-text">{{ label }}</label>
+<textarea id="memory-text" name="text" rows="3" maxlength="500" required>{{ draft }}</textarea>
+{% endmacro %}

@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .pdf_documents import MAX_PDF_BYTES, PdfError, is_pdf, render_page
 from . import office_documents, workbench
 from .commitment_pages import install_commitment_pages
+from .guidance_pages import install_guidance_pages
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
 from .artifact_preview import is_upload_name, markdown_preview
@@ -150,6 +151,8 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                         change_tracker=AssignmentEvidenceChanges(store, task_id, turn_id),
                         method_index=method_index,
                         project_memory=project_memory,
+                        guidance=run["guidance"],
+                        stage_guidance=lambda **fields: store.stage_guidance(task_id, turn_id, **fields),
                         read_method=store.get_method,
                         stage_method=lambda title, scope, procedure, evidence: store.stage_method(
                             task_id, title, scope, procedure, evidence, turn_id=turn_id,
@@ -161,7 +164,7 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
             except NeedsUserInput as pause:
                 store.wait_for_input(task_id, pause.question, turn_id=turn_id)
             else:
-                store.complete(task_id, response, turn_id=turn_id)
+                store.complete(task_id, response, turn_id=turn_id, guidance_snapshot=run["guidance"])
         except InactiveTurn:
             continue
         except (AssignmentError, RevisionConflict) as exc:
@@ -277,6 +280,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         content, {"assignment_url": f"/tasks/{task_id}"}
     )
     install_commitment_pages(app, store, templates, check_form_origin, check_form_size, wake, model is not None)
+    install_guidance_pages(app, store, templates, check_form_origin, check_form_size)
     install_note_pages(app, store, templates, check_form_origin, check_form_size)
     install_watch_pages(app, store, templates, check_form_origin, check_form_size, wake, clock, model is not None)
 
