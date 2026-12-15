@@ -15,7 +15,7 @@ from .methods import method_page
 from .artifact_preview import ARTIFACT_NAME
 from .delivery_requests import explicit_outputs
 from .calculation_evidence import CONDITION_PROPERTIES, INPUT_PROPERTIES, calculate_with_evidence, range_values
-from . import commitment_tools, cited_evidence, evidence_changes, memory_context, note_tools
+from . import commitment_tools, cited_evidence, evidence_changes, guidance_tool, memory_context, note_tools
 from . import repair_proposals, watch_assessment, workbench_tool
 from .research import WEB_SEARCH_TOOL, web_search_observations
 from .workbench import WorkbenchResult
@@ -423,6 +423,7 @@ def _repair_proposal_tool(call_ids):
 
 
 READ_COMMITMENTS, STAGE_COMMITMENT = commitment_tools.schemas(_tool)
+STAGE_GUIDANCE = guidance_tool.schema(_tool)
 NOTE_TOOLS = note_tools.schemas(_tool)
 READ_CITED = _tool(
     "read_cited_evidence", "Open an exact workspace source URL returned by a project note, evidence "
@@ -468,7 +469,7 @@ SEARCH_PDF_PAGES = _tool(
 TOOL_NAMES = NOTE_TOOL_NAMES | {"read_commitments", "stage_commitment", "stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
                                 "observe_watch_subject", "search_watch_findings", "wait_for_evidence",
                                 "declare_deliverables", "run_python", "run_saved_python"} | {
-    tool["name"] for tool in (*TOOLS, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
+    tool["name"] for tool in (*TOOLS, STAGE_GUIDANCE, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
                               OPEN_SAVED_WORK, FIND_EVIDENCE_USES, READ_METHOD, LIST_MORE_METHODS, STAGE_RECOVERY_METHOD,
                               LOCATE_PDF_PAGE, SEARCH_PDF_PAGES)
 }
@@ -861,6 +862,8 @@ def run_assignment(
     pin_saved_work: Callable[[str, str, int | None], dict] | None = None,
     method_index: list[dict] | None = None,
     project_memory: dict | None = None,
+    guidance: dict | None = None,
+    stage_guidance: Callable[..., dict] | None = None,
     read_method: Callable[[int], dict | None] | None = None,
     stage_method: Callable[[str, str, str, str], None] | None = None,
     project_note_store=None,
@@ -1080,6 +1083,16 @@ def run_assignment(
     elif commitments:
         instructions += commitment_tools.INSTRUCTIONS
 
+    if guidance and (guidance["items"] or prior_messages):
+        instructions += guidance_tool.RECALL
+    if guidance and guidance["schedule_id"] is not None:
+        instructions += guidance_tool.RECURRING
+    if not guidance or not guidance["can_stage"] or review:
+        stage_guidance = None
+    if stage_guidance is not None:
+        tools.append(STAGE_GUIDANCE)
+        instructions += guidance_tool.CAPTURE
+
     retrieved_scripts = {}
 
     def read_indexed_method(method_id: int) -> dict | None:
@@ -1205,6 +1218,15 @@ def run_assignment(
         return _reference_summary(remember_reference(*candidates[candidate_id - 1]))
 
     current_request = {"request": request, "uploaded_files": list(uploads)}
+    # Keep fresh requests unchanged when there is nothing to recall. On a
+    # follow-up the empty set matters if an earlier instruction was retired.
+    if guidance and (guidance["items"] or guidance["schedule_id"] is not None or prior_messages):
+        context = guidance_tool.context(guidance)
+        if commitments:
+            context["today"] = commitments.today
+        current_request["guidance"] = context
+        if context["items"]:
+            record({"type": "guidance_context", **context})
     if delivery_recovery:
         current_request["delivery_recovery"] = delivery_recovery
     elif answer_deliveries:
@@ -1401,6 +1423,8 @@ def run_assignment(
                                             remember_reference if pin_saved_work is not None else None, _revision_page)
 
         def dispatch(call, connected_read=None):
+            if call.get("name") == "stage_guidance":
+                return guidance_tool.dispatch(call, stage_guidance)
             if call.get("name") in {"read_commitments", "stage_commitment"} and commitments:
                 return commitments.dispatch(call, history[:delivered], source_lines, request)
             if call.get("name") == "run_saved_python" and not available_scripts:

@@ -61,6 +61,12 @@ docker compose run --rm --build --no-deps app python -m unittest discover -s tes
 
 The tests run with a model double and require no API key. The initial image build downloads Python packages.
 
+## Tell Agent what matters
+
+Give a preference or goal in an assignment, such as “Going forward, prioritize customer commitments when deadlines are tied.” Open **Memory** to check the saved wording, see where it came from, edit it or retire it. You can also add personal guidance directly there.
+
+For a weekly brief, try “Lead with risks for this edition only” or “Lead with risks for this and every future edition.” Open **Weekly responsibility** to see standing changes alongside the original request. [Test both cases and a change of priority in one sitting](docs/standing-guidance.md).
+
 ## Track commitments across assignments
 
 Open **My commitments** to record something you owe, track a promised delivery, change a due date, or mark an item done. To capture commitments from a meeting, attach the notes to an assignment and ask Agent to update your list. Each sourced change links back to the evidence behind it.

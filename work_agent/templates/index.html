@@ -29,17 +29,16 @@
 </section>
 {% endif %}
 <section class="panel">
-  <div class="heading">
-    <h1>New assignment</h1>
-    <nav class="assignment-nav" aria-label="Assignment features">
-      <a href="{{ url_for('commitments') }}">My commitments</a>
-      <a href="{{ url_for('watches') }}">Watches</a>
-      <a href="{{ url_for('project_notes') }}">Project notes</a>
-      <a href="{{ url_for('methods') }}">Saved methods</a>
-      <a href="{{ url_for('repair_proposals') }}">Repair proposals</a>
-      <a href="{{ url_for('responsibility') }}">Weekly responsibility</a>
-    </nav>
-  </div>
+  <h1>New assignment</h1>
+  <nav class="assignment-nav" aria-label="Assignment features">
+    <a href="{{ url_for('commitments') }}">My commitments</a>
+    <a href="{{ url_for('memory') }}">Memory</a>
+    <a href="{{ url_for('watches') }}">Watches</a>
+    <a href="{{ url_for('project_notes') }}">Project notes</a>
+    <a href="{{ url_for('methods') }}">Saved methods</a>
+    <a href="{{ url_for('repair_proposals') }}">Repair proposals</a>
+    <a href="{{ url_for('responsibility') }}">Weekly responsibility</a>
+  </nav>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
   {% if not enabled %}<p class="notice">Set <code>OPENAI_API_KEY</code> and restart the app to submit assignments.</p>{% endif %}
   {% if prior_revision %}

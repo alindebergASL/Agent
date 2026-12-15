@@ -70,7 +70,7 @@ class ArtifactMarkdown(MarkdownIt):
         # Connected receipts can belong to this assignment or to the check that resumed it.
         if re.fullmatch(r"(?:\.\.|/tasks/[a-f0-9]{32})/evidence/[a-f0-9]{32}", url):
             return True
-        item = re.fullmatch(r"/commitments/([1-9][0-9]{0,18})(?:#revision-([1-9][0-9]{0,18}))?", url)
+        item = re.fullmatch(r"/(?:commitments|memory)/([1-9][0-9]{0,18})(?:#revision-([1-9][0-9]{0,18}))?", url)
         if item and all(int(number) < 2**63 for number in item.groups() if number):
             return True
         if PRIOR_CITATION.fullmatch(url):
