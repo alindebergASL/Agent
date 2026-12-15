@@ -75,6 +75,22 @@ li + li { margin-top: .2rem; }
 .artifact-markdown th { font-size: .85rem; color: var(--soft); }
 .artifact-markdown td a { display: inline-block; min-width: 2.2rem; padding: .32rem .16rem; text-underline-offset: .18em; }
 .artifact-markdown .cell-label { display: none; }
+/* A wide screen can still have a narrow reading column. Group dense rows by
+   record and keep the original cell order, links and table headers. */
+@container (35rem < width <= 48rem) {
+  .artifact-markdown .labelled:has(th:nth-child(6)) {
+    display: block;
+    & thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+    & tbody { display: block; }
+    & tbody tr {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem 1rem;
+      padding: 1rem 0; border-bottom: 1px solid var(--line);
+    }
+    & td { display: block; padding: 0; border: 0; text-align: left !important; }
+    & .cell-label { display: block; font-size: .84rem; font-weight: 700; color: var(--soft); margin-bottom: .2rem; }
+    & td a { display: inline; padding: 0; }
+  }
+}
 @container (max-width: 35rem) {
   .artifact-markdown .labelled, .artifact-markdown .labelled tbody { display: block; }
   .artifact-markdown .labelled thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }

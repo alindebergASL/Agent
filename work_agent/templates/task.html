@@ -26,7 +26,7 @@
 {% if task.watch_id %}
 <a class="back" href="{{ url_for('watch_detail', watch_id=task.watch_id) }}#check-{{ task.id }}">← Watch history</a>
 {% else %}
-<a class="back" href="{{ url_for('index') }}">← Assignments</a>
+<a class="back" href="{{ url_for('index') }}#history">← Assignments</a>
 {% endif %}
 <section class="panel">
   <div class="heading">

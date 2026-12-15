@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
-from tests.briefing_fixture import FIXED_NOW, RETIREMENT_BRIEF, seed_briefing
+from tests.briefing_fixture import FIXED_NOW, RETIREMENT_BRIEF, TABLE_ANSWER, seed_briefing, seed_table
 from tests.test_connected_workflow import Links
 from work_agent.storage import Store
 from work_agent.web import create_app
@@ -153,6 +153,37 @@ class TodayTests(unittest.TestCase):
             self.assertIn(f'id="{urlsplit(url).fragment}"', dest.text)
         self.assertEqual(self.store.run_history(task)["turns"][0]["response"], RETIREMENT_BRIEF)
         self.assertEqual(RETIREMENT_BRIEF.count("\u200b"), 5)
+
+    def test_six_column_answer_preserves_identifiers_and_every_source_link(self):
+        task = seed_table(self.store)
+        page = self.client.get(f"/tasks/{task}").text
+        self.assertIn("/static/reading.js", page)
+        table = page.split("<table>", 1)[1].split("</table>", 1)[0]
+        self.assertEqual(table.count("</th>"), 6)
+        for value in ("731", "A-19", "000731"):
+            self.assertEqual(table.count(f"<code>{value}</code>"), 1)
+        links = Links(table).hrefs
+        self.assertEqual(len(links), 11)
+        self.assertEqual(len(set(links)), 9)
+        for link in set(links):
+            source = self.client.get(link)
+            self.assertEqual(source.status_code, 200)
+            self.assertIn(f'id="{urlsplit(link).fragment}"', source.text)
+            if link.endswith("/warehouse.csv#L5"):
+                self.assertIn("000731,8", source.text.split('id="L5"', 1)[1].split("</li>", 1)[0])
+        self.assertTrue(any(link.endswith("/warehouse.csv#L5") for link in links))
+        self.assertEqual(self.store.run_history(task)["turns"][0]["response"], TABLE_ANSWER)
+
+    def test_assignments_back_links_open_the_history_section(self):
+        task = seed_table(self.store)
+        history = self.home().split('id="history"', 1)[1]
+        self.assertIn(f"/tasks/{task}", history)
+        for path in (f"/tasks/{task}", "/commitments", "/methods", "/memory", "/notes",
+                     "/repair-proposals", "/responsibility", "/watches"):
+            with self.subTest(path=path):
+                page = self.client.get(path)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(f'href="{page.url.join("/#history")}">← Assignments</a>', page.text)
 
     def test_invisible_prefix_repair_is_limited_to_pinned_internal_destinations(self):
         invalid = ("/memory/3", "/commitments/1#revision-0", "/memory/1#revision-9223372036854775808",

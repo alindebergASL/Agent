@@ -31,7 +31,7 @@ To check the page in one sitting, use the [handoff example](examples/commitments
 
 ### Replay a saved briefing in a browser
 
-This fixture reproduces a saved answer with five invisible URL prefixes. It uses a temporary database and a fixed Pacific date. It makes no model calls. From a clean checkout, use a free loopback port and an isolated Compose project. If the project already has a built image, omit the build.
+This fixture reproduces a saved brief with five invisible URL prefixes and a separate six-column answer with the original CSVs. It uses a temporary database and a fixed Pacific date. It makes no model calls. From a clean checkout, use a free loopback port and an isolated Compose project. If the project already has a built image, omit the build.
 
 ```bash
 trial=(docker compose -p "agent-brief-check-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
@@ -41,6 +41,14 @@ trial=(docker compose -p "agent-brief-check-$(date -u +%Y%m%d%H%M%S)" -f compose
 ```
 
 Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024 and 1440 pixels wide. On narrower screens, open **Menu** for each of **Today**, **Recent files** and **Assignments**. Confirm it closes after each selection, even when selecting Today twice. Check that the briefing scrolls with the page, every line is visible and the two history links are distinguishable. On both Today and **Last morning brief**, follow all five links. In order they open commitment 1 revision 2, commitment 2 revision 2, memory 1 revision 2, commitment 3 revision 1 and memory 2 revision 1. Change a priority in Memory. Today should now offer **Update briefing** without promoting a stale recommendation. Model actions are disabled in this fixture. Stop it with Ctrl+C.
+
+In **Assignments** open **Calculate outstanding quantities**. At all three widths check that `000731`, `731` and `A-19` remain intact and the headings are readable. Follow the link to warehouse.csv line 5 and check for `000731,8`. From the assignment, **← Assignments** should bring the history heading into view. This fixture replays saved text, so use the separate live calculation check to verify tool behavior.
+
+While the fixture is running, you can automate the layout and return-link checks from a second terminal on the browser host with Python Playwright and Chromium installed. Match the port to the fixture.
+
+```bash
+python tests/check_briefing_layout.py --port 8055
+```
 
 ## Read from connected systems
 
