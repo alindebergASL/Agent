@@ -21,13 +21,26 @@ Open `http://127.0.0.1:8000`. The app uses `gpt-6.2-sol` by default. To use Terr
 
 The home page reads the saved workspace. Opening it never requests a model review or marks changes as seen. Set `WORK_AGENT_DISPLAY_NAME` before starting Compose to personalize the greeting. The name is optional and only affects the page. Dates and greetings use Pacific time.
 
-**Morning briefing** shows questions that need your answer ahead of the saved brief. A question waiting for a connected source stays in **Ongoing work** while its watch is active. With no current brief, the page can show the most recently updated open commitment and its original evidence. Recency alone does not establish priority.
+**Morning briefing** shows questions that need your answer ahead of the saved brief. A question waiting for a connected source stays in **Ongoing work** while its watch is active. Before the first brief, the page can show the most recently updated open commitment and its original evidence. When a previous brief expires, Today invites you to refresh it.
 
 Choose **Run morning brief** to ask Agent what changed and what should come first. Return to Today for the saved result. A new Pacific day, a commitment edit, or a change to the personal guidance available to that brief removes the old recommendation from the lead. The original remains accessible through **Last morning brief**. This action uses the existing on-demand review and leaves the weekly schedule alone.
 
-**Recent files** links to the displayed revisions of up to four published files. **Coming up** shows up to three dated commitments and the next active weekly run. **My commitments** and **Assignments** retain the full lists.
+**Recent files** links to the displayed revisions of up to four published files. **Coming up** shows up to three dated commitments and the next active weekly run. **My commitments** and **Assignments** retain the full lists. Each assignment shows its Pacific start time, its first uploaded filename when available, and a sequence number for morning briefs.
 
 To check the page in one sitting, use the [handoff example](examples/commitments/README.md). Open Today before running the first brief, follow the approval citation, then run the brief from Today. Mark the approval done in My commitments and return to Today. The old recommendation should disappear. Run an updated brief, reopen its citations and confirm that the other project's roster is still waiting. Check both wide and phone layouts.
+
+### Replay a saved briefing in a browser
+
+This fixture reproduces a saved answer with five invisible URL prefixes. It uses a temporary database and a fixed Pacific date. It makes no model calls. From a clean checkout, use a free loopback port and an isolated Compose project. If the project already has a built image, omit the build.
+
+```bash
+trial=(docker compose -p "agent-brief-check-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
+"${trial[@]}" build app
+"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= app python -m unittest tests.test_today tests.test_artifact_preview -v
+"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= -p 127.0.0.1:8055:8000 app python -m tests.briefing_fixture
+```
+
+Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024 and 1440 pixels wide. On narrower screens, open **Menu** for each of **Today**, **Recent files** and **Assignments**. Confirm it closes after each selection, even when selecting Today twice. Check that the briefing scrolls with the page, every line is visible and the two history links are distinguishable. On both Today and **Last morning brief**, follow all five links. In order they open commitment 1 revision 2, commitment 2 revision 2, memory 1 revision 2, commitment 3 revision 1 and memory 2 revision 1. Change a priority in Memory. Today should now offer **Update briefing** without promoting a stale recommendation. Model actions are disabled in this fixture. Stop it with Ctrl+C.
 
 ## Read from connected systems
 

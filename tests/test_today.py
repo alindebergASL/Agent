@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
+from tests.briefing_fixture import FIXED_NOW, RETIREMENT_BRIEF, seed_briefing
 from tests.test_connected_workflow import Links
 from work_agent.storage import Store
 from work_agent.web import create_app
@@ -137,3 +138,63 @@ class TodayTests(unittest.TestCase):
         self.assertEqual(self.client.post("/memory", data={"text": "Prioritize an earlier deadline."}).status_code, 200)
         self.assertNotIn("Plan the conference first.", self.home())
         self.assertIn("Plan the conference first.", self.client.get(f"/tasks/{task}").text)
+
+    def test_reopen_pinned_links_from_the_saved_retirement_brief(self):
+        self.now = FIXED_NOW
+        task = seed_briefing(self.store)
+        urls = ["/commitments/1#revision-2", "/commitments/2#revision-2", "/memory/1#revision-2",
+                "/commitments/3#revision-1", "/memory/2#revision-1"]
+        for page in (self.home(), self.client.get(f"/tasks/{task}").text):
+            result = page.split('<div class="artifact-markdown', 1)[1].split("</div>", 1)[0]
+            self.assertEqual(Links(result).hrefs, urls)
+        for url in urls:
+            dest = self.client.get(url)
+            self.assertEqual(dest.status_code, 200)
+            self.assertIn(f'id="{urlsplit(url).fragment}"', dest.text)
+        self.assertEqual(self.store.run_history(task)["turns"][0]["response"], RETIREMENT_BRIEF)
+        self.assertEqual(RETIREMENT_BRIEF.count("\u200b"), 5)
+
+    def test_invisible_prefix_repair_is_limited_to_pinned_internal_destinations(self):
+        invalid = ("/memory/3", "/commitments/1#revision-0", "/memory/1#revision-9223372036854775808",
+                   "/commitments/1#revision-2?x=3", "/memory/2#revision-1/extra", "https://example.org/",
+                   "//example.org/memory/1#revision-1", "/memory/1#revision-\u200b2", "../uploads/note.txt#L1")
+        task, turn = self.running("Check the result.")
+        answer = " ".join(f"[skip](\u200b{url})" for url in invalid)
+        self.store.complete(task, answer + " `[code](\u200b/memory/1#revision-2)`", turn_id=turn)
+        result = self.client.get(f"/tasks/{task}").text.split('<div class="artifact-markdown">')[1].split("</div>")[0]
+        self.assertEqual(Links(result).hrefs, [])
+        self.assertIn("<code>[code](\u200b/memory/1#revision-2)</code>", result)
+
+    def test_repeated_briefs_and_intake_requests_have_distinct_history_links(self):
+        for number in (1, 2):
+            task = self.store.start_commitment_review("morning")
+            self.store.submit("Track my promises.", {f"visit-{number}.txt": b"Agenda"})
+            with self.store._connection() as db:
+                db.execute("UPDATE tasks SET created_at=? WHERE id=?", ("2026-12-15T07:45:00Z", task))
+        history = self.home().split('id="history"', 1)[1]
+        self.assertEqual(history.count("Dec 14, 2026 · 11:45 PM PST"), 2)
+        self.assertLess(history.index("Morning brief 2"), history.index("Morning brief 1"))
+        self.assertLess(history.index("visit-2.txt"), history.index("visit-1.txt"))
+        self.assertEqual(history.count("Track my promises."), 2)
+
+    def test_stale_brief_does_not_promote_the_most_recent_edit(self):
+        self.store.save_commitment({"title": "Review Alder"})
+        self.store.save_commitment({"title": "Review Birch"})
+        task = self.store.start_commitment_review("morning")
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.record_commitment_review_read(task, turn, 2)
+        self.store.complete(task, "Birch first.", turn_id=turn)
+        with self.store._connection() as db:
+            db.execute("UPDATE turns SET created_at=? WHERE id=?", ("2026-12-14T16:30:00Z", turn))
+        self.assertIn("Birch first.", self.home())
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Alder wins ties.")
+        history = self.store.run_history(task)
+        for _ in range(2):
+            page = self.home()
+            self.assertNotIn("Birch", page.split('id="briefing"', 1)[1].split("</section>", 1)[0])
+            self.assertIn("Update briefing", page)
+            self.assertIn("Last morning brief", page)
+        self.assertEqual(history, self.store.run_history(task))
+        self.assertEqual(len(self.store.list_tasks()), 1)
+        self.assertIn("Birch first.", self.client.get(f"/tasks/{task}").text)

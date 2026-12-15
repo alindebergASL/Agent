@@ -36,12 +36,12 @@
 {% endmacro %}
 
 {% block title %}Today · Work Agent{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='today.css') }}">{% endblock %}
+{% block head %}
+  <script src="{{ url_for('static', path='reading.js') }}" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', path='today.css') }}">{% endblock %}
 {% block header %}
 <header class="rail">
-  <a class="brand" href="{{ url_for('index') }}"><svg width="34" height="34" viewBox="0 0 40 40" aria-hidden="true">
-    {% for i in range(14) %}<path d="M20 2v{{ 11 if i % 2 else 9 }}" transform="rotate({{ i*360/14 }} 20 20)" />{% endfor %}
-  </svg>Agent</a>
+  {{ brand() }}
   <a class="new" href="#request"><span aria-hidden="true">+</span> New assignment</a>
   {{ navigation() }}
   <details class="menu"><summary>Menu</summary>{{ navigation() }}</details>
@@ -82,8 +82,11 @@
             </div>
           {% elif fresh %}
             <div class="eyebrow">Today’s saved brief</div>
-            <div class="artifact-markdown answer" tabindex="0" role="region" aria-label="Saved morning briefing">{{ brief.response|assignment_markdown(brief.task_id)|safe }}</div>
-            <a href="{{ url_for('assignment', task_id=brief.task_id) }}">Full briefing ↗</a>
+            <div class="artifact-markdown answer" role="region" aria-label="Saved morning briefing">{{ brief.response|assignment_markdown(brief.task_id)|safe }}</div>
+          {% elif brief %}
+            <div class="eyebrow">Morning brief</div>
+            <h3>Time for a fresh briefing</h3>
+            <p>Update the briefing to see what needs your attention now. Your previous brief is still available below.</p>
           {% elif opened %}
             {% set item = opened[0] %}
             <div class="eyebrow">Latest update · Open</div>
@@ -114,7 +117,7 @@
         {% if has_commitments or brief %}
         <div class="review">
           <div>
-            {% if brief %}<a href="{{ url_for('assignment', task_id=brief.task_id) }}">Last morning brief</a>{% if not fresh %} · Run again for updates{% endif %}
+            {% if brief %}<a href="{{ url_for('assignment', task_id=brief.task_id) }}">Last morning brief</a>
             {% else %}What changed since yesterday?{% endif %}
           </div>
           {{ review_button() }}
@@ -173,7 +176,14 @@
     <h2>Assignments</h2>
     <ul class="entries">
       {% for task in tasks %}
-      <li><div>{{ assignment(task) }}
+      <li><div>
+        <a class="history-link" href="{{ url_for('assignment', task_id=task.id) }}">
+          {{ task.request|truncate(100) }}
+          <small>{% if task.brief_number %}Morning brief {{ task.brief_number }} · {% endif %}
+            <time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
+            {% if task.first_file %} · {{ task.first_file }}{% endif %}
+          </small>
+        </a>
         {% if task.deliveries %}{{ file_status(task.id, task.deliveries) }}{% endif %}</div>
         {{ state(task) }}
       </li>

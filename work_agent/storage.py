@@ -744,7 +744,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             db.execute("BEGIN")
             tasks = self._task_list(db)
             view = today.snapshot(db, tasks, now)
-        if view["opened"] and not (view["questions"] or view["fresh"]):
+        if view["opened"] and not (view["questions"] or view["brief"]):
             self.add_commitment_review_context(view["opened"][:1])
         return {"tasks": tasks, **view}
 
@@ -762,6 +762,13 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             task["guidance_changes"] = [dict(row) for row in connection.execute(
                 "SELECT * FROM guidance_revisions WHERE source_task_id=? ORDER BY rowid", (task_id,))]
             by_turn = {turn["id"]: turn for turn in task["turns"]}
+            for saved in connection.execute("""
+                    SELECT turn_id,name,revision FROM artifact_revisions
+                    WHERE task_id=? AND author='agent' AND turn_id IS NOT NULL
+                    GROUP BY turn_id,name HAVING COUNT(*)=1""", (task_id,)):
+                if saved["turn_id"] in by_turn:
+                    turn = by_turn[saved["turn_id"]]
+                    turn.setdefault("published_revisions", {})[saved["name"]] = saved["revision"]
             for step in connection.execute("""
                     SELECT turn_id,json_extract(payload,'$.items') FROM run_steps
                     WHERE task_id=? AND json_extract(payload,'$.type')='guidance_context' ORDER BY id

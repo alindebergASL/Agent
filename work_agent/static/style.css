@@ -1,18 +1,32 @@
+/* Local assets keep the home page usable without a network or font service. */
+@font-face { font-family: Inter; src: url(inter.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Inter; font-weight: 700; src: url(inter-bold.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Fraunces; src: url(fraunces.woff2) format("woff2"); font-display: swap; }
 :root {
   color-scheme: light;
-  --ink: #232820;
-  --soft: #555e52;
-  --line: #d8ded2;
-  --paper: #f2f4ed;
+  --ink: #192f2d;
+  --soft: #53685f;
+  --line: #dfe5dc;
+  --paper: #f4f5f0;
   --surface: #fff;
-  --accent: #305641;
-  font: 16px/1.55 system-ui, sans-serif;
+  --accent: #115747;
+  font: 16px/1.55 Inter, system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); }
-.site-header { border-bottom: 1px solid var(--line); padding: 1rem max(1.25rem, calc((100% - 48rem) / 2)); }
-.site-name { color: var(--ink); font-weight: 750; text-decoration: none; }
+.brand svg { margin-right: .75rem; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; }
+.site-header {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem;
+  border-bottom: 1px solid var(--line); background: #fffefa; padding: .5rem max(1rem, calc((100% - 48rem) / 2));
+}
+.site-header .brand { display: flex; align-items: center; font-size: 1.25rem; letter-spacing: -.04em; font-weight: 700; }
+.site-header .brand svg { width: 1.6rem; margin-right: .3rem; }
+.site-header nav { display: flex; gap: clamp(.55rem, 3vw, 1.5rem); font-size: .86rem; }
+.site-header a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; color: var(--ink); }
+.site-header a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; }
+.site-header + main h1 { font: 400 1.85rem/1.2 Fraunces, Georgia, serif; }
+.site-header + main .heading { flex-wrap: wrap; }
 main { width: min(48rem, calc(100% - 2rem)); margin: 2rem auto 4rem; }
 .panel { padding: clamp(1rem, 4vw, 2rem); border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); margin-bottom: 1rem; }
 h1, h2 { line-height: 1.2; margin: 0 0 .9rem; overflow-wrap: anywhere; }
@@ -55,6 +69,23 @@ li + li { margin-top: .2rem; }
 .turn { margin: 1rem 0; }
 .turn + .turn { border-top: 1px solid var(--line); padding-top: 1rem; }
 #turn-controls form + form { margin-top: 1rem; }
+.artifact-markdown { container-type: inline-size; overflow-wrap: anywhere; }
+.artifact-markdown table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+.artifact-markdown :is(th, td) { padding: .55rem .4rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.artifact-markdown th { font-size: .85rem; color: var(--soft); }
+.artifact-markdown td a { display: inline-block; min-width: 2.2rem; padding: .32rem .16rem; text-underline-offset: .18em; }
+.artifact-markdown .cell-label { display: none; }
+@container (max-width: 35rem) {
+  .artifact-markdown .labelled, .artifact-markdown .labelled tbody { display: block; }
+  .artifact-markdown .labelled thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .artifact-markdown .labelled tr { display: block; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+  .artifact-markdown .labelled td {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: .6rem;
+    padding: .32rem 0; align-items: baseline; border: 0; text-align: left !important;
+  }
+  .artifact-markdown .cell-label { display: block; font-size: .84rem; color: var(--soft); }
+  .artifact-markdown .labelled td a { min-width: 2.75rem; min-height: 2.75rem; padding: .65rem .2rem; }
+}
 .source-lines { list-style: none; padding: .75rem 0; background: var(--paper); overflow-x: auto; }
 .source-lines li { display: grid; grid-template-columns: 7ch minmax(max-content, 1fr); gap: .75rem; margin: 0; padding-inline: .75rem; }
 .source-lines li:target { background: #e0e9df; }
