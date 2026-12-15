@@ -1,0 +1,25 @@
+<section class="panel" id="compose">
+  <h2>New assignment</h2>
+  {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+  {% if not enabled %}<p class="notice">Set <code>OPENAI_API_KEY</code> and restart the app to submit assignments.</p>{% endif %}
+  {% if prior_revision %}
+    {% set source_task, source_name, revision = prior_revision %}
+    {% if revision is none %}
+      {% set submit_url = url_for('submit_from_upload', task_id=source_task, name=source_name|urlencode) %}
+      <p>Using <a href="{{ url_for('uploaded_source', task_id=source_task, name=source_name|urlencode) }}">{{ source_name }} · Original upload</a></p>
+    {% else %}
+      {% set submit_url = url_for('submit_from_revision', task_id=source_task, name=source_name, revision=revision) %}
+      <p>Using <a href="{{ url_for('artifact', task_id=source_task, name=source_name) }}?revision={{ revision }}">{{ source_name }} · Revision {{ revision }}</a></p>
+    {% endif %}
+  {% else %}
+    {% set submit_url = url_for('submit') %}
+  {% endif %}
+  <form action="{{ submit_url }}" method="post" enctype="multipart/form-data">
+    <label for="request">What would you like done?</label>
+    <textarea id="request" name="request" rows="3" maxlength="8000" required{% if workbench_enabled %} placeholder="For example, reconcile the attached CSVs and save an Excel workbook with the source rows."{% endif %}>{{ draft }}</textarea>
+    <label for="files">Supporting files</label>
+    {% include "upload_help.html" %}
+    <input id="files" name="files" type="file" multiple aria-describedby="file-help">
+    <button type="submit"{% if not enabled %} disabled{% endif %}>Start assignment</button>
+  </form>
+</section>

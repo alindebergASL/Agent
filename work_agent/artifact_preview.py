@@ -9,6 +9,7 @@ from markdown_it.renderer import RendererHTML
 
 
 ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(csv|md|xlsx)")
+ITEM_CITATION = re.compile(r"/(?:commitments|memory)/([1-9][0-9]{0,18})(?:#revision-([1-9][0-9]{0,18}))?")
 
 FILE_CITATION = re.compile(
     r"(?:\.\.|/tasks/(?P<task>[a-f0-9]{32}))/(?P<kind>uploads|artifacts)/"
@@ -66,11 +67,19 @@ def is_upload_name(name: str) -> bool:
 
 
 class ArtifactMarkdown(MarkdownIt):
+    def normalizeLink(self, url: str) -> str:
+        # A saved model response can have a zero-width space just inside the
+        # link destination. Repair only an otherwise exact revision link
+        # before Markdown percent-encodes it. validateLink still checks both IDs.
+        if url.startswith("\u200b") and (item := ITEM_CITATION.fullmatch(url[1:])) and item[2]:
+            url = url[1:]
+        return super().normalizeLink(url)
+
     def validateLink(self, url: str) -> bool:
         # Connected receipts can belong to this assignment or to the check that resumed it.
         if re.fullmatch(r"(?:\.\.|/tasks/[a-f0-9]{32})/evidence/[a-f0-9]{32}", url):
             return True
-        item = re.fullmatch(r"/(?:commitments|memory)/([1-9][0-9]{0,18})(?:#revision-([1-9][0-9]{0,18}))?", url)
+        item = ITEM_CITATION.fullmatch(url)
         if item and all(int(number) < 2**63 for number in item.groups() if number):
             return True
         if PRIOR_CITATION.fullmatch(url):
@@ -89,6 +98,10 @@ class ArtifactMarkdown(MarkdownIt):
             and super().validateLink(url)
         )
 
+    def __init__(self):
+        super().__init__("commonmark", {"html": False}, renderer_cls=ArtifactRenderer)
+        self.enable("table")
+
 
 class ArtifactRenderer(RendererHTML):
     def link_open(self, tokens, idx, options, env):
@@ -105,6 +118,28 @@ class ArtifactRenderer(RendererHTML):
         return escape(self.renderInlineAsText(tokens[idx].children, options, env))
 
 
-markdown_preview = ArtifactMarkdown(
-    "commonmark", {"html": False}, renderer_cls=ArtifactRenderer,
-).enable("table")
+class _ResultMarkdown(ArtifactMarkdown):
+    """Resolve only bare links to files actually published in this result."""
+
+    def __init__(self, task_url, revisions):
+        super().__init__()
+        self.published = {
+            f"{base}/artifacts/{name}": f"{task_url}/artifacts/{name}?revision={revision}"
+            for name, revision in revisions.items() for base in ("..", task_url)
+        }
+
+    def normalizeLink(self, url):
+        return super().normalizeLink(self.published.get(url, url))
+
+
+markdown_preview = ArtifactMarkdown()
+
+
+def assignment_markdown(content, task_id, revisions=None):
+    task_url = f"/tasks/{task_id}"
+    parser = markdown_preview
+    if revisions and "/artifacts/" in content:
+        # Keep turn-specific targets off the shared parser. MarkdownIt still validates
+        # the resolved URL and never rewrites link-shaped text inside code.
+        parser = _ResultMarkdown(task_url, revisions)
+    return parser.render(content, {"assignment_url": task_url})

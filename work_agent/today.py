@@ -1,0 +1,78 @@
+"""Read-only home view. Only the existing review workflow ranks commitments."""
+
+from datetime import date, datetime
+
+from . import commitments, guidance
+from .scheduling import PACIFIC
+
+
+def _current_brief(db, brief, today):
+    if not brief or datetime.fromisoformat(brief["created_at"]).astimezone(PACIFIC).date() != today:
+        return False
+    if db.execute("SELECT 1 FROM commitment_revisions WHERE sequence>? LIMIT 1",
+                  (brief["completed_cursor"],)).fetchone():
+        return False
+
+    # A changed preference can reverse a recommendation without editing a single commitment.
+    supplied = db.execute("""
+        SELECT json_extract(item.value,'$.id'),json_extract(item.value,'$.revision')
+        FROM run_steps s, json_each(s.payload,'$.items') item
+        WHERE s.turn_id=? AND json_extract(s.payload,'$.type')='guidance_context'""", (brief["read_turn"],))
+    current = guidance.context(db, brief["task_id"], brief["read_turn"])
+    return set(map(tuple, supplied)) == {(item["id"], item["revision"]) for item in current["items"]}
+
+
+def snapshot(db, tasks, now):
+    local = now.astimezone(PACIFIC)
+    today = local.date()
+    greeting = "morning" if local.hour < 12 else "afternoon" if local.hour < 18 else "evening"
+
+    # Repeated requests need distinct links. Keep historic recommendations
+    # inside their assignments even after the current brief has expired.
+    briefs = dict(db.execute("""SELECT task_id, ROW_NUMBER() OVER (ORDER BY initial_turn)
+                                FROM commitment_reviews WHERE kind='morning'"""))
+    first_files = dict(db.execute("SELECT task_id, name FROM uploads WHERE position=0"))
+
+    # A stopped evidence watch leaves the question open for a manual answer.
+    watching = {row[0] for row in db.execute("""
+        SELECT t.task_id FROM evidence_waits e JOIN watches w ON w.id=e.watch_id
+        JOIN turns t ON t.id=e.waiting_turn_id WHERE w.stopped_at IS NULL
+        AND t.id=(SELECT MAX(id) FROM turns WHERE task_id=t.task_id) AND t.status='waiting'""")}
+    for task in tasks:
+        task["started"] = datetime.fromisoformat(task["created_at"]).astimezone(PACIFIC)
+        task["brief_number"] = briefs.get(task["id"])
+        task["first_file"] = first_files.get(task["id"])
+        task["watching"] = task["id"] in watching
+    questions = [task for task in tasks if task["status"] == "waiting" and not task["watching"]]
+    active = [task for task in tasks if task["status"] in ("running", "queued") or task["watching"]]
+
+    items, _ = commitments.current_items(db, where="AND status!='done'", order="sequence DESC")
+    waiting = [item for item in items if item["status"] == "waiting"]
+    opened = [item for item in items if item["status"] == "open"]
+    upcoming = [{"day": date.fromisoformat(item["due_date"]), "item": item}
+                for item in items if item["due_date"]]
+    upcoming.sort(key=lambda entry: entry["day"])
+    upcoming = upcoming[:3]
+    schedule = db.execute("SELECT next_run_at FROM weekly_schedules WHERE stopped_at IS NULL").fetchone()
+    if schedule:
+        at = datetime.fromtimestamp(schedule["next_run_at"], PACIFIC)
+        upcoming.append({"day": at.date(), "at": at, "epoch": schedule["next_run_at"]})
+    upcoming.sort(key=lambda entry: entry["day"])
+
+    # Pin the exact published answer. A later follow-up can replace tasks.response.
+    brief = db.execute("""
+        SELECT r.task_id, r.read_turn, t.response, t.created_at, r.completed_cursor FROM commitment_reviews r
+        JOIN turns t ON t.id=r.read_turn WHERE r.kind='morning' AND r.completed_cursor IS NOT NULL
+        AND t.status='completed' ORDER BY r.completed_cursor DESC,r.read_turn DESC LIMIT 1""").fetchone()
+    fresh = _current_brief(db, brief, today)
+
+    # File names can repeat across assignments. Never load file bytes for the dashboard.
+    files = db.execute("""
+        SELECT a.task_id,a.name,a.revision,a.author FROM artifact_revisions a
+        WHERE a.revision=(SELECT MAX(revision) FROM artifact_revisions
+                          WHERE task_id=a.task_id AND name=a.name)
+        ORDER BY a.rowid DESC LIMIT 4""").fetchall()
+    has_commitments = db.execute("SELECT 1 FROM commitment_revisions LIMIT 1").fetchone() is not None
+    return dict(day=today, greeting=greeting, has_commitments=has_commitments,
+                questions=questions, active=active, waiting=waiting,
+                opened=opened, upcoming=upcoming, brief=brief, fresh=fresh, files=files)

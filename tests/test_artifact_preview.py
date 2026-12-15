@@ -53,6 +53,62 @@ class ArtifactPreviewTests(unittest.TestCase):
         self.assertIn('id="L2"', self.client.get(link).text)
         self.assertIn("&lt;script&gt;example&lt;/script&gt;", html)
 
+    def test_result_links_stay_on_the_revision_published_by_each_turn(self):
+        task = self.store.submit("Write visitor.md", {})
+        self.assertEqual(self.store.claim(), task)
+        response = "Saved [visitor.md](../artifacts/visitor.md) with the requested title and sentence."
+        self.store.stage(task, "visitor.md", "Reception is on the ground floor.")
+        self.store.complete(task, response)
+        url = f"/tasks/{task}"
+        file = f"{url}/artifacts/visitor.md"
+        first = f"{file}?revision=1"
+        self.assertIn(f'<a href="{first}">visitor.md</a>', self.client.get(url).text)
+        edit = self.client.post(file, data={"content": "My edit", "expected_revision": 1}, follow_redirects=False)
+        self.assertEqual(edit.status_code, 303)
+        self.store.follow_up(task, "Read the current file.")
+        self.assertEqual(self.store.claim(), task)
+        self.store.complete(task, "[No publication](../artifacts/visitor.md)")
+        self.store.follow_up(task, "Add a second sentence.")
+        self.assertEqual(self.store.claim(), task)
+        self.store.stage(task, "visitor.md", "My edit. More details.")
+        self.store.complete(task, f"[Updated]({file})")
+
+        with TestClient(create_app(data_dir=self.store.root)) as reopened:
+            page = reopened.get(url).text
+            links = [attrs["href"] for tag, attrs in PreviewMarkup(page).elements
+                     if tag == "a" and attrs.get("href", "").startswith(file)]
+            self.assertEqual(links, [first, f"{file}?revision=3"])
+            self.assertIn("[No publication](../artifacts/visitor.md)", page)
+            self.assertEqual(reopened.get(first + "&download=1").content, b"Reception is on the ground floor.")
+            self.assertEqual(reopened.get(file + "?revision=2&download=1").content, b"My edit")
+            self.assertEqual(reopened.get(links[1] + "&download=1").content, b"My edit. More details.")
+        self.assertEqual(self.store.get_task(task)["turns"][0]["response"], response)
+
+    def test_only_exact_result_destinations_get_a_published_revision(self):
+        other = self.publish("visitor.md", "Other assignment")
+        task = self.store.submit("Write visitor.md", {})
+        self.assertEqual(self.store.claim(), task)
+        examples = (
+            "`[inline](../artifacts/visitor.md)`\n\n"
+            "```md\n[code](../artifacts/visitor.md)\n```\n\n"
+            "[missing](../artifacts/absent.md)\n"
+            f"[different task]({other})\n"
+            "[traversal](../artifacts/../artifacts/visitor.md)\n"
+            "[encoded](../artifacts/%76isitor.md)\n"
+            "[download](../artifacts/visitor.md?download=1)\n"
+            "[broken](../artifacts/visitor.md?revision=0)\n"
+        )
+        self.store.stage(task, "visitor.md", "[unversioned](../artifacts/visitor.md)")
+        self.store.complete(task, examples)
+        url = f"/tasks/{task}"
+        page = self.client.get(url).text
+        self.assertIn("<code>[inline](../artifacts/visitor.md)</code>", page)
+        self.assertIn("[code](../artifacts/visitor.md)", page)
+        links = [attrs["href"] for tag, attrs in PreviewMarkup(page).elements if tag == "a"]
+        self.assertFalse(any(href.startswith(("../", "/tasks/")) and "/artifacts/" in href for href in links))
+        preview = self.client.get(url + "/artifacts/visitor.md").context["markdown_html"]
+        self.assertNotIn("<a ", preview)
+
     def test_markdown_preview_links_citations_and_keeps_download_bytes(self):
         citation = "https://ai.uiowa.edu/university-supported-ai-tools"
         reference = "http://example.org/handbook?section=ai&year=2026"

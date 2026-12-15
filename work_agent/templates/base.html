@@ -8,9 +8,21 @@
   {% block head %}{% endblock %}
 </head>
 <body>
+  {% macro brand() %}
+  <a class="brand" href="{{ url_for('index') }}"><svg width="34" height="34" viewBox="0 0 40 40" aria-hidden="true">
+    {% for i in range(14) %}<path d="M20 2v{{ 11 if i % 2 else 9 }}" transform="rotate({{ i*360/14 }} 20 20)" />{% endfor %}
+  </svg>Agent</a>
+  {% endmacro %}
+  {% block header %}
   <header class="site-header">
-    <a class="site-name" href="{{ url_for('index') }}">Work Agent</a>
+    {{ brand() }}
+    <nav aria-label="Main">
+      <a href="{{ url_for('index') }}">Today</a>
+      <a href="{{ url_for('commitments') }}">Commitments</a>
+      <a href="{{ url_for('memory') }}">Memory</a>
+    </nav>
   </header>
+  {% endblock %}
   <main>{% block body %}{% endblock %}</main>
 </body>
 </html>

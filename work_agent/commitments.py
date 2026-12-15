@@ -217,7 +217,7 @@ def _context_window(text, excerpt):
     return ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
 
 
-def _current_items(db, *, where="", order="id", limit=-1):
+def current_items(db, *, where="", order="id", limit=-1):
     rows = db.execute(f"""SELECT r.*, COUNT(*) OVER() AS total FROM commitment_revisions r WHERE revision=(
         SELECT MAX(revision) FROM commitment_revisions WHERE id=r.id) {where}
         ORDER BY {order} LIMIT ?""", (limit,))
@@ -307,13 +307,13 @@ class CommitmentStore:
             morning = first_brief_since is not None
             omitted_done = 0
             if limit is None and not morning:
-                items, omitted_open = _current_items(db)
+                items, omitted_open = current_items(db)
             else:
-                items, omitted_open = _current_items(
+                items, omitted_open = current_items(
                     db, where="AND status!='done'", order="due_date='', due_date, status='waiting', id",
                     limit=BRIEF_OPEN_LIMIT if morning else limit)
             if morning:
-                done, omitted_done = _current_items(db, where="AND status='done'", order="sequence DESC",
+                done, omitted_done = current_items(db, where="AND status='done'", order="sequence DESC",
                                                    limit=BRIEF_DONE_LIMIT)
                 items.extend(done)
             bound = BRIEF_CHANGE_LIMIT if morning else (limit if limit is not None else -1)

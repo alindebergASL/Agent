@@ -3,6 +3,8 @@
 {% from "memory_fields.html" import revision with context %}
 {% block title %}Assignment · Work Agent{% endblock %}
 {% block head %}
+  <script src="{{ url_for('static', path='reading.js') }}" defer></script>
+
 {% if (task.status in ("queued", "running") or task.evidence_wait) and not form_error and not control_error %}
 <script>
   window.setInterval(() => {
@@ -24,7 +26,7 @@
 {% if task.watch_id %}
 <a class="back" href="{{ url_for('watch_detail', watch_id=task.watch_id) }}#check-{{ task.id }}">← Watch history</a>
 {% else %}
-<a class="back" href="{{ url_for('index') }}">← Assignments</a>
+<a class="back" href="{{ url_for('index') }}#history">← Assignments</a>
 {% endif %}
 <section class="panel">
   <div class="heading">
@@ -49,7 +51,7 @@
     {% if turn.error %}<p class="notice"{% if loop.last %} role="alert"{% endif %}>{{ turn.error }}</p>{% endif %}
     {% if turn.response %}
     <h3>{{ "Question" if turn.status in ("waiting", "stopped") else "Result" }}</h3>
-    <div class="artifact-markdown">{{ turn.response | assignment_markdown(task.id) | safe }}</div>
+    <div class="artifact-markdown">{{ turn.response | assignment_markdown(task.id, turn.published_revisions) | safe }}</div>
     {% endif %}
     {% for item in task.guidance_changes if item.source_turn_id == turn.id %}
     <div class="memory-change">

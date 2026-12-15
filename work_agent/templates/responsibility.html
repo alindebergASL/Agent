@@ -7,7 +7,7 @@
 {% endif %}
 {% endblock %}
 {% block body %}
-<a class="back" href="{{ url_for('index') }}">← Assignments</a>
+<a class="back" href="{{ url_for('index') }}#history">← Assignments</a>
 <section class="panel"{% if schedule %} data-schedule-id="{{ schedule.id }}" data-schedule-state="{{ 'stopped' if schedule.stopped_at is not none else 'active' }}"{% endif %}>
   <h1>Weekly responsibility</h1>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}

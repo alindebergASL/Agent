@@ -141,7 +141,16 @@ class MorningBriefWorkflowTests(unittest.TestCase):
             listing = client.get("/commitments").text
             self.assertIn(BRIEF, listing)
             self.assertIn("What changed since yesterday?", listing)
+            home = client.get("/").text
+            self.assertIn(f'action="http://testserver{BRIEF}"', home)
+            self.assertIn(intake.DEPENDENCY, home)
+            self.assertIn(f"{delivery}/uploads/{handoff}#L3", home)
+            self.assertIn("2026-12-11", home)
+            self.assertIn(PILOT, home)
             first, outputs = self.run_task(client, BRIEF)
+            saved = client.get("/").text
+            self.assertIn("Today’s saved brief", saved)
+            self.assertIn("Approve the slide</a>", saved)
             snapshot = outputs["list"]
             self.assertIsNone(snapshot["window"]["previous_brief_task_id"])
             changes = snapshot["changes"]
@@ -169,6 +178,9 @@ class MorningBriefWorkflowTests(unittest.TestCase):
             marked = client.post(f"/commitments/{approval['id']}/complete",
                                  data={"expected_revision": approval["revision"]}, follow_redirects=False)
             self.assertEqual(marked.status_code, 303)
+            updated = client.get("/").text
+            self.assertNotIn("Today’s saved brief", updated)
+            self.assertIn(f'{first}">Last morning brief</a>', updated)
             after_decision = self.histories()
             self.assertEqual(after_decision[intake.APPROVAL][-1]["author"], "user")
 
