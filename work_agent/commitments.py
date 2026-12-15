@@ -43,7 +43,7 @@ class CommitmentConflict(ValueError):
     pass
 
 
-def _add_user_field_revisions(db, entries):
+def _add_revision_context(db, entries):
     # Each revision stores a complete row. Compare adjacent revisions so an agent
     # updating status doesn't become the author of an unchanged manual deadline.
     revisions = {}
@@ -54,7 +54,10 @@ def _add_user_field_revisions(db, entries):
                                 WHERE id=? AND revision<=? ORDER BY revision""", (item_id, max(wanted)))
         previous = {}
         user_fields = {}
+        status_revision = None
         for row in history:
+            if row["status"] != previous.get("status"):
+                status_revision = row["revision"]
             for field in FIELDS:
                 if row[field] != previous.get(field, ""):
                     if row["author"] == "user":
@@ -62,10 +65,22 @@ def _add_user_field_revisions(db, entries):
                     else:
                         user_fields.pop(field, None)
             if row["revision"] in wanted:
-                wanted[row["revision"]] = user_fields.copy()
+                wanted[row["revision"]] = user_fields.copy(), status_revision
             previous = dict(row)
     for entry in entries:
-        entry["user_field_revisions"] = revisions[entry["id"]][entry["revision"]]
+        manual, status_revision = revisions[entry["id"]][entry["revision"]]
+        entry["user_field_revisions"] = manual
+        if entry["status"] == "done":
+            # A manual edit retains the prior citation, which may only describe a promise.
+            entry["completion_basis"] = {
+                "kind": "manual_status_only" if "status" in manual else "source_update",
+                "revision": status_revision,
+            }
+        if previous := entry.get("previous"):
+            entry["field_changes"] = {
+                field: {"from": old, "to": entry[field], "editor_role": entry["author"]}
+                for field, old in previous.items() if old != entry[field]
+            }
 
 
 def _fields(values, creating):
@@ -254,7 +269,7 @@ class CommitmentStore:
     def add_commitment_review_context(self, rows, *, morning_brief=False):
         """Enrich the model's current page from the cited immutable sources."""
         with self._connection() as db:
-            _add_user_field_revisions(db, rows)
+            _add_revision_context(db, rows)
             supporting = _prior_open_evidence(db, rows) if morning_brief else []
             by_source = {}
             for row in [*rows, *supporting]:

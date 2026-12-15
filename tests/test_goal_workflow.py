@@ -20,6 +20,7 @@ REQUEST = "Remember that my short-term goal is to launch the pilot."
 class GoalModel:
     def respond(self, history, tools, instructions, *, max_tool_calls):
         self.current = current_input(history)
+        self.instructions = instructions
         self.available = {t.get("name") for t in tools}
         outputs = tool_outputs(history)
         if self.current["request"] == REQUEST:
@@ -153,6 +154,15 @@ class GoalJourneyTests(unittest.TestCase):
             _, outputs = self.run_task(client, "/commitments/morning-brief")
             first = outputs["read"]["goals"][0]
             self.assertEqual(first["coverage"], "all_done")
+            change, = outputs["read"]["changes"]
+            self.assertEqual((change["owner"], change["author"]), ("Alex", "user"))
+            self.assertEqual(change["field_changes"], {
+                "status": {"from": "open", "to": "done", "editor_role": "user"}})
+            done = next(row for row in outputs["read"]["items"] if row["id"] == 1)
+            for row in (change, done):
+                self.assertEqual(row["completion_basis"], {"kind": "manual_status_only", "revision": 2})
+                self.assertEqual(row["source_context"], "")
+            self.assertIn("manual_status_only", self.model.instructions)
             self.assertEqual(first["links"][0]["item_url"], "/commitments/1#revision-2")
             self.assertEqual(len(self.store.guidance_history(1)), 1)
             self.assertEqual(client.post("/memory/1/retire", data={"expected_revision": 1}).status_code, 200)
