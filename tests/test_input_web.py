@@ -59,6 +59,8 @@ class ClarificationWebTests(unittest.TestCase):
             self.assertEqual(client.get(url + "/history").json(), waiting)
             page = client.get(url).text
             self.assertIn(QUESTION, page)
+            self.assertIn("<li>Waiting for your input.</li>", page)
+            self.assertNotIn("Waiting for the model.", page)
             self.assertIn(f'action="{url}/answer"', page)
             fields = {"turn_id": str(turn["id"])}
             invalid = client.post(url + "/answer", data=fields, files={"files": ("freight.csv", b"\xff")})

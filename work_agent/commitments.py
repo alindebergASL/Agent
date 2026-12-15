@@ -332,23 +332,18 @@ class CommitmentStore:
                                                    limit=BRIEF_DONE_LIMIT)
                 items.extend(done)
             bound = BRIEF_CHANGE_LIMIT if morning else (limit if limit is not None else -1)
-            # A user can run an attention review between two morning briefs.
-            # Each workflow acknowledges its own last successfully published snapshot.
+            # Keep both history links, but only report an edit once. A smaller
+            # batch finishing late must never move the shared position backwards.
             latest = {}
-            for row in db.execute("""SELECT kind,task_id,completed_cursor FROM (
+            for row in db.execute("""SELECT kind,task_id,completed_cursor,read_turn FROM (
                 SELECT *, ROW_NUMBER() OVER(PARTITION BY kind ORDER BY completed_cursor DESC,read_turn DESC) AS rank
                 FROM commitment_reviews WHERE completed_cursor IS NOT NULL) WHERE rank=1"""):
                 latest[row["kind"]] = row
-            baseline = latest.get("morning" if first_brief_since else "attention")
+            baseline = max(latest.values(), key=lambda row: (row["completed_cursor"], row["read_turn"]), default=None)
             reviewed = baseline["completed_cursor"] if baseline else 0
-            window = None
             since = ""  # All stored timestamps compare after the empty string.
-            if first_brief_since is not None:
-                if baseline is None:
-                    since = first_brief_since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-                window = {"since_date": first_brief_since.date().isoformat() if baseline is None else None,
-                          "timezone": str(first_brief_since.tzinfo),
-                          "previous_brief_task_id": baseline["task_id"] if baseline else None}
+            if morning and baseline is None:
+                since = first_brief_since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
             rows = db.execute("""SELECT r.*, COUNT(*) OVER() AS total, p.title AS old_title,
                 p.owner AS old_owner, p.status AS old_status, p.due_date AS old_due_date
                 FROM commitment_revisions r LEFT JOIN commitment_revisions p ON p.id=r.id AND p.revision=r.revision-1
@@ -366,14 +361,21 @@ class CommitmentStore:
                 # Even an empty first brief covers all revisions before yesterday.
                 # Later edits, including those during generation, have a higher sequence.
                 cursor = db.execute("SELECT COALESCE(MAX(sequence),0) FROM commitment_revisions").fetchone()[0]
+            previous_kind = baseline["kind"] if baseline else None
             result = dict(items=items, changes=changes, cursor=cursor, reviewed_cursor=reviewed,
+                          previous_review_kind=previous_kind,
                           latest_review_task_id=latest["attention"]["task_id"] if "attention" in latest else None,
                           latest_morning_brief_task_id=latest["morning"]["task_id"] if "morning" in latest else None,
                           other_open_items=omitted_open, remaining_changes=total_changes - len(changes))
             if morning:
-                result["window"] = window
                 result["other_done_items"] = omitted_done
             if morning or limit is not None:
+                result["window"] = {
+                    "since_date": first_brief_since.date().isoformat() if since else None,
+                    "timezone": str(first_brief_since.tzinfo) if morning else None,
+                    "previous_brief_task_id": baseline["task_id"] if previous_kind == "morning" else None,
+                    "previous_attention_task_id": baseline["task_id"] if previous_kind == "attention" else None,
+                }
                 from .guidance import active_goals
                 goals = active_goals(db)
                 if goals:
@@ -421,8 +423,8 @@ class CommitmentStore:
             raise ValueError("Unknown commitment review kind.")
         if request is None:
             request = MORNING_QUESTION if kind == "morning" else (
-                "What needs my attention today? Review my commitments, explain my next action, "
-                "identify what I am waiting on and summarize changes since my last review.")
+                "What needs my attention today? Explain the top priority and who owns it. Suggest a next step "
+                "for me, identify what I am waiting on and summarize changes since my last review.")
         task_id = uuid.uuid4().hex
         with self._connection() as db:
             turn = self._insert_task(db, task_id, request)

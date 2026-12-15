@@ -7,7 +7,7 @@
   <h1>My commitments</h1>
   <div class="watch-controls">
     <form action="{{ url_for('review_commitments') }}" method="post">
-      <button type="submit"{% if not enabled %} disabled{% endif %}>What needs my attention today?</button>
+      <button type="submit" aria-describedby="brief-window"{% if not enabled %} disabled{% endif %}>What needs my attention today?</button>
     </form>
     {% if last_review %}<a href="{{ url_for('assignment', task_id=last_review) }}">Last review</a>{% endif %}
   </div>
@@ -17,7 +17,13 @@
     </form>
     {% if last_morning_brief %}<a href="{{ url_for('assignment', task_id=last_morning_brief) }}">Last morning brief</a>{% endif %}
   </div>
-  <p id="brief-window" class="help">{% if last_morning_brief %}Picks up where your last completed morning brief left off.{% else %}Your first morning brief covers changes since the start of yesterday, Pacific time.{% endif %}</p>
+  <p id="brief-window" class="help">
+    {% if previous_review_kind %}
+      Both reviews pick up where your last {{ 'morning brief' if previous_review_kind == 'morning' else 'attention review' }} left off.
+    {% else %}
+      If you start with a morning brief, it covers changes since the start of yesterday, Pacific time.
+    {% endif %}
+  </p>
   {% if not enabled %}<p class="help">Configure a model to run a review.</p>{% endif %}
   {% if not items %}<p>Your list is empty. Add a commitment below or ask Agent to track one in an assignment.</p>{% endif %}
   {% for state in ('open', 'waiting', 'done') %}

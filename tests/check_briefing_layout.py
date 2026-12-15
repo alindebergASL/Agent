@@ -15,7 +15,7 @@ def check_layout(page, home, touch):
     expect(table.locator("tbody a")).to_have_count(11)
     expect(table.locator("tbody td code")).to_have_text(["731", "A-19", "000731"])
     # Measure visible labels rather than the clipped, accessible header in grouped layouts.
-    errors = table.evaluate("""table => {
+    errors = table.evaluate("""(table, touch) => {
         const errors = [];
         const labels = [...table.querySelectorAll('.cell-label')].filter(el => el.getClientRects().length);
         const headers = [...table.querySelectorAll('th')];
@@ -35,11 +35,33 @@ def check_layout(page, home, touch):
         }
         if (document.documentElement.scrollWidth > innerWidth || table.scrollWidth > table.clientWidth + 1)
             errors.push('Horizontal overflow');
+        if (touch) {
+            const hitAreas = [];
+            for (const link of table.querySelectorAll('tbody a')) {
+                const rect = link.getBoundingClientRect();
+                if (link.getClientRects().length !== 1 || rect.width < 44 || rect.height < 44)
+                    errors.push(`Small or split target: ${link.textContent} (${rect.width} × ${rect.height})`);
+                if (hitAreas.some(r => r.left < rect.right && rect.left < r.right &&
+                                       r.top < rect.bottom && rect.top < r.bottom))
+                    errors.push('Overlapping target: ' + link.textContent);
+                hitAreas.push(rect);
+            }
+        }
         return errors;
-    }""")
+    }""", touch)
     assert not errors, errors
     source = table.locator('a[href$="/warehouse.csv#L5"]')
     expect(source).to_be_visible()
+    if touch:
+        for citation in table.locator("tbody a").all():
+            target = citation.evaluate("a => a.href")
+            citation.tap()
+            page.wait_for_url(target)
+            line = page.locator(".source-lines li:target code")
+            expect(line).to_be_visible()
+            if target.endswith("/warehouse.csv#L5"):
+                expect(line).to_have_text("000731,8")
+            page.go_back()
     back = page.locator("a.back")
     back.tap() if touch else back.click()
     page.wait_for_url(home + "#history")
@@ -57,7 +79,8 @@ def main():
             touch = width < 1440
             page = browser.new_page(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch)
             check_layout(page, home, touch)
-            print(f"{width}px – order IDs, header words, links, overflow and return to Assignments passed")
+            links = "11 separate 44px tap targets and source lines" if touch else "links"
+            print(f"{width}px – order IDs, header words, {links}, overflow and return to Assignments passed")
             page.close()
         browser.close()
 

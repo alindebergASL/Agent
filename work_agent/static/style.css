@@ -88,7 +88,11 @@ li + li { margin-top: .2rem; }
     }
     & td { display: block; padding: 0; border: 0; text-align: left !important; }
     & .cell-label { display: block; font-size: .84rem; font-weight: 700; color: var(--soft); margin-bottom: .2rem; }
-    & td a { display: inline; padding: 0; }
+    /* The same reading width is used on desktop and tablet. Inline links
+       lose their tap area, so keep that compact layout for mouse input only. */
+    @media not (any-pointer: coarse) {
+      & td a { display: inline; padding: 0; }
+    }
   }
 }
 @container (max-width: 35rem) {
@@ -101,6 +105,12 @@ li + li { margin-top: .2rem; }
   }
   .artifact-markdown .cell-label { display: block; font-size: .84rem; color: var(--soft); }
   .artifact-markdown .labelled td a { min-width: 2.75rem; min-height: 2.75rem; padding: .65rem .2rem; }
+}
+@media (any-pointer: coarse) {
+  .artifact-markdown td a {
+    min-width: 2.75rem; min-height: 2.75rem; max-width: 100%; padding: .65rem .2rem;
+    margin-block: .125rem; vertical-align: middle;
+  }
 }
 .source-lines { list-style: none; padding: .75rem 0; background: var(--paper); overflow-x: auto; }
 .source-lines li { display: grid; grid-template-columns: 7ch minmax(max-content, 1fr); gap: .75rem; margin: 0; padding-inline: .75rem; }

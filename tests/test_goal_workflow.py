@@ -1,9 +1,11 @@
 """Exercise goal capture, correction and read-only review through the real app."""
 
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
@@ -106,6 +108,64 @@ class GoalJourneyTests(unittest.TestCase):
                 self.run_task(client, "/tasks", request="What should I focus on?")
                 self.assertEqual(self.model.current["guidance"]["items"][-1]["text"], text)
             self.assertEqual(self.store.commitments_snapshot()["items"], [])
+
+    def test_review_keeps_named_owner_separate_from_reader_and_editor(self):
+        with patch.dict(os.environ, {"WORK_AGENT_DISPLAY_NAME": "Taylor"}), self.app() as client:
+            self.assertIn("Taylor", client.get("/").text)
+            client.post("/commitments", data=dict(title="Prepare forum agenda", status="open", owner="Alex"))
+            client.post("/memory", data=dict(text="Run the forum", horizon="short", commitment_ids=["1"]))
+            for endpoint in ("/commitments/morning-brief", "/commitments/review"):
+                with self.subTest(endpoint=endpoint):
+                    _, outputs = self.run_task(client, endpoint)
+                    item, = outputs["read"]["items"]
+                    self.assertEqual((item["owner"], item["author"], item["status"]), ("Alex", "user", "open"))
+                    self.assertNotIn("Taylor", str(self.model.current))
+                    self.assertNotIn("Taylor", str(outputs["read"]))
+                    self.assertIn("named owner", self.model.instructions)
+                    self.assertIn("reader", self.model.instructions)
+                    if endpoint == "/commitments/review":
+                        self.assertIn("who owns it", self.model.current["request"])
+
+    def test_reviews_share_changes_without_losing_current_priorities_after_restart(self):
+        brief = "/commitments/morning-brief"
+        attention = "/commitments/review"
+        with self.app() as client:
+            agenda = dict(title="Prepare forum agenda", status="open", owner="Alex", due_date="2026-12-22")
+            for item in (agenda, dict(title="Approve pilot plan", status="open", owner="Alex"),
+                         dict(title="Send feedback", status="waiting", owner="Morgan")):
+                self.assertEqual(client.post("/commitments", data=item).status_code, 200)
+            self.assertEqual(client.post("/memory", data=dict(
+                text="Launch the pilot", horizon="short", commitment_ids=["2"])).status_code, 200)
+            first, outputs = self.run_task(client, brief)
+            self.assertEqual(len(outputs["read"]["changes"]), 3)
+            self.assertEqual(client.post("/commitments/1", data={
+                **agenda, "expected_revision": 1, "due_date": "2026-12-15"}).status_code, 200)
+            review, outputs = self.run_task(client, attention)
+            page = outputs["read"]
+            self.assertEqual([(r["id"], r["revision"]) for r in page["changes"]], [(1, 2)])
+            self.assertTrue(first.endswith(page["window"]["previous_brief_task_id"]))
+            self.assertEqual(client.post("/commitments/2/complete", data={"expected_revision": 1}).status_code, 200)
+
+        with self.app() as client:
+            listing = client.get("/commitments").text
+            self.assertIn(f'{first}">Last morning brief</a>', listing)
+            self.assertIn(f'{review}">Last review</a>', listing)
+            self.assertIn("last attention review", listing)
+            second, outputs = self.run_task(client, "/tasks", request="What changed since yesterday?")
+            page = outputs["read"]
+            self.assertTrue(review.endswith(page["window"]["previous_attention_task_id"]))
+            self.assertIsNone(page["window"]["previous_brief_task_id"])
+            status, = page["changes"]
+            self.assertEqual((status["id"], status["completion_basis"]["kind"]), (2, "manual_status_only"))
+            items = {row["id"]: row for row in page["items"]}
+            self.assertEqual(items[1]["due_date"], "2026-12-15")
+            self.assertEqual((items[3]["owner"], items[3]["status"]), ("Morgan", "waiting"))
+            self.assertEqual(page["goals"][0]["coverage"], "all_done")
+            self.assertIn("last morning brief", client.get("/commitments").text)
+            _, outputs = self.run_task(client, attention)
+            self.assertEqual(outputs["read"]["changes"], [])
+            self.assertTrue(second.endswith(outputs["read"]["window"]["previous_brief_task_id"]))
+            self.assertIn(f'{second}">Last morning brief</a>', client.get("/").text)
 
     def test_links_follow_current_revisions_but_history_stays_pinned(self):
         with self.app() as client:

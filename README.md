@@ -44,7 +44,7 @@ Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024 and 1440 pixels wi
 
 In **Assignments** open **Calculate outstanding quantities**. At all three widths check that `000731`, `731` and `A-19` remain intact and the headings are readable. Follow the link to warehouse.csv line 5 and check for `000731,8`. From the assignment, **← Assignments** should bring the history heading into view. This fixture replays saved text, so use the separate live calculation check to verify tool behavior.
 
-While the fixture is running, you can automate the layout and return-link checks from a second terminal on the browser host with Python Playwright and Chromium installed. Match the port to the fixture.
+While the fixture is running, you can automate the layout and return-link checks from a second terminal on the browser host with Python Playwright and Chromium installed. Match the port to the fixture. The phone and tablet runs check for 11 separate, non-overlapping touch targets at least 44 CSS pixels wide and tall. The script taps each citation and checks that the original line opens.
 
 ```bash
 python tests/check_briefing_layout.py --port 8055
@@ -106,9 +106,11 @@ For a weekly brief, try “Lead with risks for this edition only” or “Lead w
 
 Open **My commitments** to record something you owe, track a promised delivery, change a due date, or mark an item done. To capture commitments from a meeting, attach the notes to an assignment and ask Agent to update your list. Each sourced change links back to the evidence behind it.
 
-Choose **What needs my attention today?** to see your next action, who you are waiting on, and changes since your last completed review from this page. A review covers up to 20 active items and 20 changes. If more changes remain, run the review again for the next batch. A commitment can stay open after the assignment that recorded it finishes. [Try the same-day meeting and follow-up](examples/commitments/README.md).
+Choose **What needs my attention today?** to see your next action, who you are waiting on, and recent changes. An attention review covers up to 20 active items and 20 changes. A commitment can stay open after the assignment that recorded it finishes. [Try the same-day meeting and follow-up](examples/commitments/README.md).
 
-Choose **What changed since yesterday?** or type that question as a new assignment to get a morning brief across your tracked commitments. It identifies what changed, which decision or action you can take now, what it unblocks, and who still owes you something. The first brief starts at midnight at the beginning of yesterday, Pacific time. Later briefs pick up after the last completed morning brief, including after a missed day or app restart. Open **Last morning brief** to reread it.
+Choose **What changed since yesterday?** or type that question as a new assignment to get a morning brief across your tracked commitments. It identifies what changed, which decision or action you can take now, what it unblocks, and who still owes you something.
+
+Both reviews pick up where the last completed review left off. If the attention review covered a deadline change, the next morning brief can still put that deadline first without announcing it as a new change. If you start with a morning brief, it covers changes since the beginning of yesterday, Pacific time. Unread changes survive a restart, an interrupted review or a switch between the two views. **Last review** and **Last morning brief** reopen their respective answers.
 
 Each brief can cover 60 new revisions and draw context from 40 open or waiting commitments and the 20 most recently completed items. If more revisions are waiting, run another brief to pick up where this one stopped. [Try the two-project walkthrough](examples/commitments/README.md#morning-brief-across-two-projects).
 

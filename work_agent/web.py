@@ -30,7 +30,7 @@ from .connected_sources import ConnectedSources
 from .commitment_tools import CommitmentTools
 from .evidence_changes import AssignmentEvidenceChanges
 from . import watch_history, watch_subjects
-from .runner import AssignmentError, EvidenceWait, NeedsUserInput, OpenAIModel, run_assignment
+from .runner import MODEL_WAIT, AssignmentError, EvidenceWait, NeedsUserInput, OpenAIModel, run_assignment
 from .scheduling import PACIFIC, WEEKDAYS, format_pacific, parse_schedule_time, utc_now
 from .storage import (
     InactiveTurn, MAX_ARTIFACT_BYTES, MAX_FILES, MAX_SCHEDULE_REQUEST_CHARS, METHOD_FIELD_LIMITS,
@@ -236,6 +236,22 @@ def form_turn_id(form: FormData) -> int:
     if not 1 <= expected_turn_id <= MAX_RECORD_NUMBER:
         raise ValueError("Open the current turn before changing it.")
     return expected_turn_id
+
+
+def assignment_activity(task):
+    """Show the latest turn's saved state without changing its progress log."""
+    label = task["status"].capitalize()
+    if task["status"] == "waiting":
+        label = "Waiting for evidence" if task["evidence_wait"] else "Waiting for your input"
+
+    # The runner records one wait per model call. Only the current call can still be pending.
+    events = task["events"]
+    activity = [message for message in events if message != MODEL_WAIT]
+    if task["status"] != "running" or not events:
+        activity.append(label + ".")
+    elif events[-1] == MODEL_WAIT:
+        activity.append(MODEL_WAIT)
+    return label, activity
 
 
 def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> FastAPI:
@@ -445,11 +461,14 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         if task is None:
             raise HTTPException(404, "Assignment not found.")
         waiting_turn_id = task["turns"][-1]["id"] if task["status"] == "waiting" else None
+        status_label, activity = assignment_activity(task)
         return templates.TemplateResponse(
             request=request,
             name="task.html",
             context={
                 "task": task,
+                "status_label": status_label,
+                "activity": activity,
                 "follow_up_enabled": model is not None,
                 "draft": draft if reply_to == waiting_turn_id else "",
                 "form_error": error,

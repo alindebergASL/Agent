@@ -31,7 +31,7 @@
 <section class="panel">
   <div class="heading">
     <h1>Assignment</h1>
-    <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{% if task.evidence_wait %}Waiting for evidence{% elif waiting %}Waiting for your input{% else %}{{ task.status | capitalize }}{% endif %}</span>
+    <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{{ status_label }}</span>
   </div>
   {% for turn in task.turns %}
   <div class="turn" id="turn-{{ turn.id }}" data-turn-id="{{ turn.id }}" data-turn-status="{{ turn.status }}" data-turn-kind="{{ turn.kind }}">
@@ -159,11 +159,9 @@
   </form>
 </section>
 {% endif %}
-{% if task.events %}
 <section class="panel">
   <h2>Activity</h2>
   <p><a href="{{ url_for('run_history', task_id=task.id) }}">Run history (JSON)</a></p>
-  <ol>{% for event in task.events %}<li>{{ event }}</li>{% endfor %}</ol>
+  <ol>{% for event in activity %}<li>{{ event }}</li>{% endfor %}</ol>
 </section>
-{% endif %}
 {% endblock %}

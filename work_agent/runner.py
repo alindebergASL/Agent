@@ -485,6 +485,7 @@ PROGRAM_TOOLS = {"read_line_range", "search_pdf_pages", "locate_pdf_page", "read
                  "read_prior_artifact", "search_saved_work", "open_saved_work"}
 MAX_TOOL_CALLS = 48
 MAX_WORKING_TURNS = 16
+MODEL_WAIT = "Waiting for the model."
 FINAL_RESPONSE_INSTRUCTIONS = (
     "\nThe working-turn limit has been reached. Tools are disabled. Give the user a final "
     "response grounded in the recorded tool results. Report what you finished and identify "
@@ -1309,7 +1310,7 @@ def run_assignment(
         check_deadline()
         # The worker records this only for an active turn. Once committed, this
         # provider request can finish even if Stop arrives before the network send.
-        progress("Waiting for the model.")
+        progress(MODEL_WAIT)
         delivered = len(history)
         offered_tools = tools + [STAGE_EVIDENCE_CHANGE] if change_tracker and change_tracker.has_two_lines else tools
         offer_python = workbench_enabled and not unread_answer_sources

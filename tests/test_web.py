@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -115,6 +116,7 @@ class WebTests(unittest.TestCase):
         with self.client(FailingModel()) as client:
             location = self.submit(client)
             page = self.wait_for_task(client, location, "failed")
+            self.assertEqual(self.activity(page)[-1], "Failed.")
             self.assertIn("The fixture stopped before publication.", page)
             self.assertNotIn("partial.md", page)
             artifact = client.get(f"{location}/artifacts/partial.md?download=1")
@@ -165,6 +167,26 @@ class WebTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
             self.assertEqual(Store(self.data_dir).list_tasks(), [])
+
+    def activity(self, page):
+        panel = page.split("<h2>Activity</h2>", 1)[1].split("</section>", 1)[0]
+        return re.findall(r"<li>(.*?)</li>", panel)
+
+    def test_completed_activity_survives_restart_without_changing_logged_progress(self):
+        with self.client(InventoryModel()) as client:
+            url = self.submit(client)
+            page = self.wait_for_task(client, url, "completed")
+            task_id = url.rsplit("/", 1)[1]
+            store = Store(self.data_dir)
+            events = store.get_task(task_id)["events"]
+            self.assertEqual(events[-1], "Waiting for the model.")
+            expected = [event for event in events if event != "Waiting for the model."] + ["Completed."]
+            self.assertIn("Running tool calculate.", expected)
+            self.assertEqual(self.activity(page), expected)
+
+        with self.client(InventoryModel()) as client:
+            self.assertEqual(self.activity(client.get(url).text), expected)
+            self.assertEqual(store.get_task(task_id)["events"], events)
 
 
 if __name__ == "__main__":

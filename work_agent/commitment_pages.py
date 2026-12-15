@@ -17,6 +17,7 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             request=request, name="commitments.html",
             context={"items": snapshot["items"], "last_review": snapshot.get("latest_review_task_id"),
                      "last_morning_brief": snapshot.get("latest_morning_brief_task_id"),
+                     "previous_review_kind": snapshot["previous_review_kind"],
                      "enabled": enabled, "draft": draft or {}, "error": error},
             status_code=status,
         )
