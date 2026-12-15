@@ -784,6 +784,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 )
             ]
             task["prior_artifacts"] = self._prior_artifacts(connection, task_id)
+            evidence_links.add_csv_calculations(connection, task_id, by_turn, task["prior_artifacts"])
             task["can_follow_up"] = self._can_follow_up(connection, task_id, task["status"])
             return task
 

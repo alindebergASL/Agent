@@ -72,6 +72,9 @@ li + li { margin-top: .2rem; }
 
 .memory-change { margin-top: .75rem; padding: .7rem 1rem; background: var(--paper); border-left: .2rem solid var(--accent); }
 .memory-add { margin-top: 1rem; }
-.memory-add summary, .memory-context summary { color: var(--accent); cursor: pointer; }
+.memory-add summary, .memory-context summary, .csv-calculations summary { color: var(--accent); cursor: pointer; }
+.csv-calculations { margin-top: .75rem; overflow-wrap: anywhere; }
+.csv-calculations > div { margin-top: .6rem; }
+.csv-calculations ul { margin: .35rem 0 .8rem; padding-left: 1.3rem; }
 .memory-add summary { font-weight: 600; margin-bottom: .65rem; }
 .turn:target { background: var(--paper); outline: .3rem solid var(--paper); }

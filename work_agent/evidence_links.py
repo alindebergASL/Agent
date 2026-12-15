@@ -240,6 +240,63 @@ def record_read(connection, task_id, turn_id, step, step_id):
         connection.execute("INSERT OR IGNORE INTO evidence_reads VALUES (?, ?, ?, ?)", (*target, task_id))
 
 
+def _csv_row(url, task_id, pins):
+    """Resolve an immutable row, never using a receipt string directly as an href."""
+    if not isinstance(url, str) or "?page=" in url:
+        return
+    if source := file_citation(url):
+        owner, name, revision, line = source
+    elif match := PRIOR_CITATION.fullmatch(url):
+        pin = pins.get(int(match["reference"]))
+        if not pin:
+            return
+        owner, name, revision, line = pin["source_task_id"], pin["name"], pin["revision"], match["line"]
+    else:
+        return
+    if not line or not name.lower().endswith(".csv"):
+        return
+    kind = "artifacts" if revision else "uploads"
+    href = f"/tasks/{owner or task_id}/{kind}/{quote(name, safe='')}"
+    if revision:
+        href += f"?revision={revision}"
+    return {"href": f"{href}#L{line}", "filename": name, "revision": revision, "line": line}
+
+
+def add_csv_calculations(connection, task_id, by_turn, prior):
+    # Match the actual call in the preceding response. Stream only candidate
+    # receipts, keeping source rows, full reads and the rest of the trace out of the page.
+    pins = {item["reference_id"]: item for item in prior}
+    rows = connection.execute("""
+        SELECT r.turn_id, r.payload->>'$.output' FROM run_steps r
+        WHERE r.task_id=? AND instr(r.payload, 'csv_column') AND r.payload->>'$.type'='function_call_output'
+          AND EXISTS (
+            SELECT 1 FROM json_each((
+                SELECT s.payload FROM run_steps s WHERE s.task_id=r.task_id AND s.turn_id=r.turn_id
+                  AND s.id<r.id AND json_extract(s.payload,'$.type')='response' ORDER BY s.id DESC LIMIT 1
+            ), '$.response.output') c
+            WHERE c.value->>'$.type'='function_call' AND c.value->>'$.name'='calculate_with_evidence'
+              AND c.value->>'$.call_id'=r.payload->>'$.call_id'
+          )
+        ORDER BY r.id""", (task_id,))
+    for turn_id, output in rows:
+        receipt = json.loads(output)
+        if (not isinstance(receipt, dict) or "error" in receipt or not isinstance(receipt.get("inputs"), list)
+                or not {"result", "expression"} <= receipt.keys()):
+            continue
+        fields = []
+        for item in receipt["inputs"]:
+            if not isinstance(item, dict) or not {"source_value", "name", "interpretation"} <= item.keys():
+                continue
+            column = item.get("csv_column")
+            if type(column) is int and column > 0 and (source := _csv_row(item.get("source_url"), task_id, pins)):
+                fields.append({**source, "column": column, "name": item["name"], "value": item["source_value"],
+                               "interpretation": item["interpretation"]})
+        if fields:
+            by_turn[turn_id].setdefault("csv_calculations", []).append({
+                "expression": receipt["expression"], "result": receipt["result"], "fields": fields,
+            })
+
+
 def _line_numbers(encoded):
     return [n or None for n in sorted(map(int, encoded.split(",")))]
 
