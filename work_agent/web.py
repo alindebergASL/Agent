@@ -289,7 +289,8 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             request=request,
             name="index.html",
             context={
-                "tasks": store.list_tasks(), "enabled": model is not None, "error": error, "draft": draft,
+                **store.home(clock()), "enabled": model is not None, "error": error, "draft": draft,
+                "display_name": os.environ.get("WORK_AGENT_DISPLAY_NAME", "").strip()[:40],
                 "workbench_enabled": workbench_enabled,
                 "prior_revision": prior_revision,
                 "watch_attention": store.watch_attention(),

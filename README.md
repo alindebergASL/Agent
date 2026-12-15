@@ -17,6 +17,18 @@ docker compose up --build -d
 
 Open `http://127.0.0.1:8000`. The app uses `gpt-6.2-sol` by default. To use Terra, run `OPENAI_MODEL=gpt-6.1-terra docker compose up --build -d`. Set `WORK_AGENT_PORT` to change the local port. `OPENAI_BASE_URL` is optional and can point the app to a local Responses test double.
 
+## Start on Today
+
+The home page reads the saved workspace. Opening it never requests a model review or marks changes as seen. Set `WORK_AGENT_DISPLAY_NAME` before starting Compose to personalize the greeting. The name is optional and only affects the page. Dates and greetings use Pacific time.
+
+**Morning briefing** shows questions that need your answer ahead of the saved brief. A question waiting for a connected source stays in **Ongoing work** while its watch is active. With no current brief, the page can show the most recently updated open commitment and its original evidence. Recency alone does not establish priority.
+
+Choose **Run morning brief** to ask Agent what changed and what should come first. Return to Today for the saved result. A new Pacific day, a commitment edit, or a change to the personal guidance available to that brief removes the old recommendation from the lead. The original remains accessible through **Last morning brief**. This action uses the existing on-demand review and leaves the weekly schedule alone.
+
+**Recent files** links to the displayed revisions of up to four published files. **Coming up** shows up to three dated commitments and the next active weekly run. **My commitments** and **Assignments** retain the full lists.
+
+To check the page in one sitting, use the [handoff example](examples/commitments/README.md). Open Today before running the first brief, follow the approval citation, then run the brief from Today. Mark the approval done in My commitments and return to Today. The old recommendation should disappear. Run an updated brief, reopen its citations and confirm that the other project's roster is still waiting. Check both wide and phone layouts.
+
 ## Read from connected systems
 
 Work Agent can discover selected read tools from HTTP MCP servers and call them directly or from OpenAI-hosted JavaScript. A program can combine those records with uploaded files and saved revisions in the same assignment. Each successful connected read records the returned data on the assignment. A citation in a saved Markdown report can reopen that snapshot after the upstream data changes.
@@ -58,6 +70,8 @@ Selected tool descriptions and the returned records are sent to the configured m
 ```bash
 docker compose run --rm --build --no-deps app python -m unittest discover -s tests -v
 ```
+
+To focus on Today and the handoff workflow, run `docker compose run --rm --build --no-deps app python -m unittest tests.test_today tests.test_morning_brief_workflow -v`.
 
 The tests run with a model double and require no API key. The initial image build downloads Python packages.
 

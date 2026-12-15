@@ -1,0 +1,27 @@
+{% from "watch_evidence.html" import source_links %}
+{% if watch_attention %}
+<section class="panel" id="watch-attention">
+  <h2>Needs your attention</h2>
+  {% for notice in watch_attention %}
+  <article class="turn" data-notice-id="{{ notice.id }}">
+    <h3><a href="{{ url_for('watch_detail', watch_id=notice.watch_id) }}#check-{{ notice.task_id }}">{{ notice.title }}</a></h3>
+    <p class="prose">{{ notice.why }}</p>
+    {{ source_links(notice.evidence) }}
+    <p class="help">{{ notice.request|truncate(110) }} · {{ notice.due_at|watch_time }}</p>
+    <div class="watch-controls">
+      {% if notice.resumed_task_id %}<a href="{{ url_for('assignment', task_id=notice.resumed_task_id) }}">Open resumed assignment</a>{% endif %}
+      <a href="{{ url_for('assignment', task_id=notice.task_id) }}">Open check</a>
+      {% for target in notice.reassessment_targets %}
+      <form action="{{ url_for('reassess_notice', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">
+        <input type="hidden" name="target_url" value="{{ target.url }}">
+        <button type="submit"{% if not enabled %} disabled{% endif %}>Reassess {{ target.name }} (cited revision {{ target.revision }})</button>
+      </form>
+      {% endfor %}
+      <form action="{{ url_for('acknowledge_watch', watch_id=notice.watch_id, notice_id=notice.id) }}" method="post">
+        <button type="submit" class="secondary">Mark reviewed</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}

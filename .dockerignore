@@ -7,6 +7,9 @@
 !work_agent/**/*.html
 !work_agent/**/*.css
 !work_agent/**/*.js
+!work_agent/static/*.woff2
+!work_agent/static/OFL.txt
+!work_agent/static/*.webp
 !tests/
 !tests/**/
 !tests/**/*.py

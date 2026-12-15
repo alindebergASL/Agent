@@ -11,7 +11,7 @@ from .methods import initialize_method_search, ranked_methods
 from .delivery_requests import ARTIFACT_NAME
 from . import commitments, guidance, memory_context, method_scripts, project_notes
 from . import deliveries, evidence_changes, evidence_links, evidence_waits, repair_proposals
-from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches
+from . import office_documents, passages, pdf_documents, watch_history, watch_subjects, watches, today
 from .scheduling import latest_occurrence, next_occurrence, parse_schedule_time, scheduled_request
 
 
@@ -729,12 +729,24 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             raise ValueError("Schedule time must include a time zone.")
         return int(now.timestamp())
 
+    def _task_list(self, connection):
+        manifest = deliveries.dashboard(connection)
+        rows = connection.execute("SELECT * FROM tasks ORDER BY rowid DESC")
+        return [{**dict(row), "deliveries": manifest.get(row["id"], [])} for row in rows]
+
     def list_tasks(self) -> list[dict]:
         with self._connection() as connection:
             connection.execute("BEGIN")
-            manifest = deliveries.dashboard(connection)
-            rows = connection.execute("SELECT * FROM tasks ORDER BY rowid DESC")
-            return [{**dict(row), "deliveries": manifest.get(row["id"], [])} for row in rows]
+            return self._task_list(connection)
+
+    def home(self, now: datetime) -> dict:
+        with self._connection() as db:
+            db.execute("BEGIN")
+            tasks = self._task_list(db)
+            view = today.snapshot(db, tasks, now)
+        if view["opened"] and not (view["questions"] or view["fresh"]):
+            self.add_commitment_review_context(view["opened"][:1])
+        return {"tasks": tasks, **view}
 
     def get_task(self, task_id: str) -> dict | None:
         with self._connection() as connection:

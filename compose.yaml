@@ -5,6 +5,7 @@ services:
       WORK_AGENT_DATA_DIR: /data
       OPENAI_API_KEY:
       OPENAI_BASE_URL:
+      WORK_AGENT_DISPLAY_NAME:
       OPENAI_MODEL:
     ports:
       - "127.0.0.1:${WORK_AGENT_PORT:-8000}:8000"
