@@ -44,7 +44,7 @@
   {% endif %}
   {% endfor %}
 </section>
-<section class="panel">
+<section class="panel" id="add-commitment">
   <h2>Add commitment</h2>
   {% if error %}<p role="alert" class="notice">{{ error }}</p>{% endif %}
   <form class="method-form" action="{{ url_for('add_commitment') }}" method="post">

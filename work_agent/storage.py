@@ -215,6 +215,9 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             if "kind" not in {column["name"] for column in columns}:
                 connection.execute("""ALTER TABLE commitment_reviews ADD COLUMN kind TEXT NOT NULL
                                    DEFAULT 'attention' CHECK(kind IN ('attention','morning'))""")
+            columns = connection.execute("PRAGMA table_info(staged_guidance)")
+            if "horizon" not in {column["name"] for column in columns}:
+                connection.execute("ALTER TABLE staged_guidance ADD COLUMN horizon TEXT")
             for table in ("artifact_revisions", "staged_artifacts"):
                 columns = connection.execute(f"PRAGMA table_info({table})")
                 if "original" not in {column["name"] for column in columns}:
@@ -1367,11 +1370,12 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
             }
 
-    def edit_guidance(self, *, item_id, expected_revision, text, retire=False):
+    def edit_guidance(self, *, item_id, expected_revision, text, retire=False, horizon=None, commitment_ids=None):
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                return guidance.write(connection, item_id, expected_revision, text, retire)
+                return guidance.write(connection, item_id, expected_revision, text, retire,
+                                      horizon=horizon, commitment_ids=commitment_ids)
             except guidance.GuidanceConflict as exc:
                 raise RevisionConflict(str(exc)) from exc
 

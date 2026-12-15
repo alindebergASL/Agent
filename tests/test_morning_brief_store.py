@@ -148,6 +148,27 @@ class MorningBriefStoreTests(unittest.TestCase):
         self.assertEqual(self.store.claim(), longer)
         self.assertFalse(self.store.get_run(longer)["commitment_review"])
 
+    def test_manual_completion_retains_promise_without_turning_it_into_confirmation(self):
+        promise = "Lee will deliver a proposal."
+        task = self.store.submit(promise, {})
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.stage_commitment(task, turn, {"title": "Deliver proposal", "owner": "Lee"},
+                                    source_excerpt=promise)
+        self.store.complete(task, "Captured.", turn_id=turn)
+        self.store.save_commitment({"status": "done"}, item_id=1, expected_revision=1)
+        self.store.save_commitment({"title": "Deliver revised proposal"}, item_id=1, expected_revision=2)
+        self.store.save_commitment({"status": "open"}, item_id=1, expected_revision=3)
+        history = self.store.commitments_snapshot()["changes"]
+        self.store.add_commitment_review_context(history, morning_brief=True)
+        created, completed, renamed, reopened = history
+        self.assertNotIn("completion_basis", created)
+        self.assertNotIn("completion_basis", reopened)
+        for row in (completed, renamed):
+            self.assertEqual(row["source_context"], promise)
+            self.assertEqual(row["completion_basis"], {"kind": "manual_status_only", "revision": 2})
+        self.assertNotIn("status", renamed["field_changes"])
+
     def test_separate_confirmation_keeps_the_prior_dependency_evidence_and_revision_link(self):
         heading = "Transit dispatch"
         promise = "Lee will approve the route."
@@ -175,6 +196,9 @@ class MorningBriefStoreTests(unittest.TestCase):
         change, = page["changes"]
         self.store.add_commitment_review_context([done, change], morning_brief=True)
         self.assertEqual(done["source_context"], confirmation)
+        self.assertEqual(done["completion_basis"], {"kind": "source_update", "revision": 3})
+        self.assertEqual(change["field_changes"], {
+            "status": {"from": "waiting", "to": "done", "editor_role": "agent"}})
         prior = done["prior_open_evidence"]
         self.assertEqual((prior["revision"], prior["item_url"]), (2, "/commitments/1#revision-2"))
         self.assertEqual(prior["source_context"], f"{promise} {dependency}")

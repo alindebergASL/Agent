@@ -1,0 +1,55 @@
+{% macro summary(goal) %}
+  <article>
+    <h3><a href="{{ url_for('memory_detail', item_id=goal.id) }}">{{ goal.label|truncate(150) }}</a></h3>
+    {% if goal.coverage == 'unlinked' %}
+      <p>No linked step.</p>
+    {% else %}
+      {% set opened = goal.links|selectattr('status', 'equalto', 'open')|list %}
+      {% set waiting = goal.links|selectattr('status', 'equalto', 'waiting')|list %}
+      <details{% if goal.links|length == 1 and goal.coverage != 'all_done' %} open{% endif %}>
+        <summary>
+          {% if goal.coverage == 'all_done' %}All linked steps done
+          {% elif goal.coverage == 'waiting' and waiting|length == 1 %}Waiting on {{ waiting[0].owner or 'someone else' }}
+          {% elif goal.coverage == 'waiting' %}{{ waiting|length }} waiting
+          {% else %}{{ opened|length }} open{% if waiting %} · {{ waiting|length }} waiting{% endif %}{% endif %}
+        </summary>
+        {% for link in goal.links %}
+          <a class="goal-link" href="{{ url_for('commitment_detail', item_id=link.id) }}#revision-{{ link.revision }}">{{ link.title|truncate(125) }}
+            {% if goal.links|length > 1 or link.due_date or (link.owner and link.status == 'open') %}
+            <small>{% if goal.links|length > 1 %}{{ link.status|capitalize }} · {% endif %}{{ link.owner or 'Unassigned' }}{% if link.due_date and link.status != 'done' %} · Due {{ link.due_date }}{% endif %}</small>
+            {% endif %}
+          </a>
+        {% endfor %}
+      </details>
+    {% endif %}
+    {% if goal.coverage in ('unlinked', 'all_done') %}
+      <p class="goal-actions">
+        {% if has_commitments %}
+        <a href="{{ url_for('memory_detail', item_id=goal.id) }}#linked-steps"
+           aria-label="Link a commitment to {{ goal.label }}">Link a commitment</a>
+        {% endif %}
+        <a href="{{ url_for('commitments') }}#add-commitment" aria-label="Add a commitment for {{ goal.label }}">Add a commitment</a>
+      </p>
+    {% endif %}
+  </article>
+{% endmacro %}
+<section id="goals">
+  <div class="heading"><h2>Personal goals</h2><a href="{{ url_for('memory') }}?goal=1#add-goal">Add a goal ↗</a></div>
+  <div class="horizons">
+    {% for key in ('short', 'medium', 'long') %}
+      {% set group = goals|selectattr('horizon', 'equalto', key)|list %}
+      {% if group %}
+      <div>
+        <div class="eyebrow">{{ key|capitalize }} term</div>
+        {% for goal in group[:2] %}{{ summary(goal) }}{% endfor %}
+        {% if group|length > 2 %}
+        <details class="more-goals">
+          <summary>{{ group|length - 2 }} more</summary>
+          {% for goal in group[2:] %}{{ summary(goal) }}{% endfor %}
+        </details>
+        {% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+</section>

@@ -1,0 +1,194 @@
+"""Exercise goal capture, correction and read-only review through the real app."""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi.testclient import TestClient
+
+from tests.quote_fixture import answer, call, tool_outputs
+from tests.test_saved_methods import complete, current_input
+from work_agent.storage import Store
+from work_agent.web import create_app
+
+
+REQUEST = "Remember that my short-term goal is to launch the pilot."
+
+
+class GoalModel:
+    def respond(self, history, tools, instructions, *, max_tool_calls):
+        self.current = current_input(history)
+        self.instructions = instructions
+        self.available = {t.get("name") for t in tools}
+        outputs = tool_outputs(history)
+        if self.current["request"] == REQUEST:
+            if "save" not in outputs:
+                return complete(call("save", "stage_guidance", scope="personal", action="save",
+                                     excerpt=REQUEST, horizon="short", item_id=None, expected_revision=None))
+            return complete(answer("Saved."))
+        if self.available != {"read_commitments"}:
+            return complete(answer("Ready."))
+        if "read" not in outputs:
+            return complete(call("read", "read_commitments", offset=0))
+        goals = outputs["read"].get("goals", [])
+        response = []
+        for goal in goals:
+            response.append(f"[Goal {goal['id']}]({goal['goal_url']})")
+            for link in goal["links"]:
+                response.append(f"[{link['title']}]({link['item_url']})")
+            if goal["coverage"] == "unlinked":
+                response.append("Consider linking a first step.")
+        return complete(answer(" ".join(response) or "Nothing to review."))
+
+
+class GoalJourneyTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root)
+        self.model = GoalModel()
+
+    def app(self):
+        return TestClient(create_app(self.root, self.model))
+
+    def run_task(self, client, endpoint, **fields):
+        response = client.post(endpoint, data=fields, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        path = urlsplit(response.headers["location"]).path
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            result = client.get(path + "/history").json()
+            if result["status"] not in ("queued", "running"):
+                self.assertEqual(result["status"], "completed", result.get("error"))
+                return path, tool_outputs(result["turns"][-1]["steps"])
+            time.sleep(.025)
+        self.fail(f"Timed out at {path}")
+
+    def test_goal_only_brief_and_personal_capture_survive_restart(self):
+        with self.app() as client:
+            path, outputs = self.run_task(client, "/tasks", request=REQUEST)
+            self.assertEqual(outputs["save"]["staged_guidance"]["horizon"], "short")
+            self.assertIn(path + "#turn-", client.get("/memory/1").text)
+        with self.app() as client:
+            home = client.get("/").text
+            self.assertIn("No linked step", home)
+            self.assertIn("Run morning brief", home)
+            goal_cards = home.split('id="goals"', 1)[1].split("</section>", 1)[0]
+            self.assertIn(">Launch the pilot</a>", goal_cards)
+            self.assertNotIn(REQUEST, goal_cards)
+            self.assertIn(REQUEST, client.get("/memory/1").text)
+            self.assertIn(REQUEST, client.get(path).text)
+            self.assertIn("/commitments#add-commitment", goal_cards)
+            self.assertIn('id="add-commitment"', client.get("/commitments").text)
+            _, outputs = self.run_task(client, "/commitments/morning-brief")
+            self.assertEqual(outputs["read"]["goals"][0]["coverage"], "unlinked")
+            self.assertIn("Consider linking a first step.", client.get("/").text)
+            self.assertEqual(self.store.commitments_snapshot()["items"], [])
+            self.assertEqual(client.post("/memory/1", data=dict(
+                text=REQUEST, expected_revision=1, horizon="medium")).status_code, 200)
+            self.assertNotIn("Consider linking a first step.", client.get("/").text)
+            self.assertIn("Medium term", client.get("/").text)
+            # A changed horizon can contradict the original wording. Leave that visible.
+            edited = client.get("/").text.split('id="goals"', 1)[1].split("</section>", 1)[0]
+            self.assertIn(f">{REQUEST}</a>", edited)
+            self.assertEqual(len(self.store.guidance_history(1)), 2)
+
+    def test_card_label_keeps_conditions_and_never_changes_model_guidance(self):
+        with self.app() as client:
+            for text, label in (
+                ("My long-term goal is to grow <R&D> in SF.", "Grow &lt;R&amp;D&gt; in SF"),
+                ("My long-term goal is to test. Wait for approval.", "My long-term goal is to test. Wait for approval."),
+                ("Remember my long-term goal is to teach if funded.", "Teach if funded"),
+            ):
+                self.assertEqual(client.post("/memory", data=dict(text=text, horizon="long")).status_code, 200)
+                self.assertIn(f">{label}</a>", client.get("/").text)
+                self.run_task(client, "/tasks", request="What should I focus on?")
+                self.assertEqual(self.model.current["guidance"]["items"][-1]["text"], text)
+            self.assertEqual(self.store.commitments_snapshot()["items"], [])
+
+    def test_links_follow_current_revisions_but_history_stays_pinned(self):
+        with self.app() as client:
+            for title, status in (("Approve the trial", "open"), ("Partner report", "waiting")):
+                self.assertEqual(client.post("/commitments", data=dict(
+                    title=title, status=status, owner="Morgan" if status == "waiting" else "Alex")).status_code, 200)
+            for text, horizon, ids in (("Launch pilot", "short", [1]), ("Expand pilots", "medium", [2]),
+                                       ("Build a community", "long", [])):
+                added = client.post("/memory", data=dict(text=text, horizon=horizon, commitment_ids=ids))
+                self.assertEqual(added.status_code, 200)
+            client.post("/memory", data={"text": "Use short paragraphs."})
+            home = client.get("/").text
+            self.assertIn("Waiting on Morgan", home)
+            self.assertNotIn("Use short paragraphs.", home)
+            self.assertIn("No linked step", home)
+            before = self.store.commitments_snapshot()["items"]
+            self.run_task(client, "/tasks", request="What should I focus on?")
+            personal = self.model.current["guidance"]["items"]
+            self.assertEqual([item.get("horizon") for item in personal], ["short", "medium", "long", None])
+            self.assertNotIn("commitment_ids", str(personal))
+            self.assertNotIn("Partner report", str(self.model.current))
+            self.assertNotIn("goals", self.store.commitments_snapshot())
+            for endpoint in ("/commitments/review", "/commitments/morning-brief"):
+                path, outputs = self.run_task(client, endpoint)
+                self.assertEqual(self.model.available, {"read_commitments"})
+                goals = outputs["read"]["goals"]
+                self.assertEqual([g["coverage"] for g in goals], ["open", "waiting", "unlinked"])
+                self.assertEqual(goals[0]["links"][0]["title"], "Approve the trial")
+                page = client.get(path).text
+                for url in (goals[0]["goal_url"], goals[0]["links"][0]["item_url"]):
+                    self.assertIn(f'href="{url}"', page)
+                    self.assertIn('id="revision-1"', client.get(url).text)
+            self.assertEqual(self.store.commitments_snapshot()["items"], before)
+            self.assertEqual(client.post("/commitments/1/complete", data={"expected_revision": 1}).status_code, 200)
+        with self.app() as client:
+            home = client.get("/").text
+            self.assertIn("All linked steps done", home)
+            self.assertIn("/commitments/1#revision-2", home)
+            self.assertIn("/memory/1#linked-steps", home)
+            self.assertIn("/memory/3#linked-steps", home)
+            self.assertNotIn("/memory/2#linked-steps", home)
+            editor = client.get("/memory/1").text
+            self.assertIn('id="linked-steps" open', editor)
+            self.assertIn("/#goals", editor)
+            self.assertIn("/commitments/1#revision-1", editor)
+            _, outputs = self.run_task(client, "/commitments/morning-brief")
+            first = outputs["read"]["goals"][0]
+            self.assertEqual(first["coverage"], "all_done")
+            change, = outputs["read"]["changes"]
+            self.assertEqual((change["owner"], change["author"]), ("Alex", "user"))
+            self.assertEqual(change["field_changes"], {
+                "status": {"from": "open", "to": "done", "editor_role": "user"}})
+            done = next(row for row in outputs["read"]["items"] if row["id"] == 1)
+            for row in (change, done):
+                self.assertEqual(row["completion_basis"], {"kind": "manual_status_only", "revision": 2})
+                self.assertEqual(row["source_context"], "")
+            self.assertIn("manual_status_only", self.model.instructions)
+            self.assertEqual(first["links"][0]["item_url"], "/commitments/1#revision-2")
+            self.assertEqual(len(self.store.guidance_history(1)), 1)
+            self.assertEqual(client.post("/memory/1/retire", data={"expected_revision": 1}).status_code, 200)
+            self.assertNotIn("Launch pilot", client.get("/").text)
+            _, outputs = self.run_task(client, "/commitments/review")
+            self.assertEqual([g["id"] for g in outputs["read"]["goals"]], [2, 3])
+            self.assertEqual(len(self.store.commitment_history(1)), 2)
+
+    def test_invalid_or_stale_link_edits_never_replace_a_saved_goal(self):
+        with self.app() as client:
+            client.post("/commitments", data=dict(title="Confirm scope", status="open"))
+            draft = dict(text="Run a pilot", horizon="short", commitment_ids=["1"])
+            for bad in (dict(horizon="later"), dict(horizon=""), dict(commitment_ids=["1", "1"]),
+                        dict(commitment_ids=["-1"]), dict(commitment_ids=["999"]), dict(commitment_ids=["1.0"])):
+                self.assertEqual(client.post("/memory", data={**draft, **bad}).status_code, 422)
+            self.assertEqual(self.store.list_guidance(), [])
+            self.assertIn('value="1" checked', client.post("/memory", data=draft).text)
+            self.assertEqual(client.post("/memory/1", data={**draft, "expected_revision": 1,
+                                                           "horizon": "long"}).status_code, 200)
+            stale = client.post("/memory/1", data={**draft, "expected_revision": 1, "text": "<unsaved>"})
+            self.assertEqual(stale.status_code, 409)
+            self.assertIn("&lt;unsaved&gt;", stale.text)
+            self.assertIn('value="long" selected', stale.text)
+            self.assertIn("Short-term goal", stale.text)
+            self.assertEqual(len(self.store.guidance_history(1)), 2)
+            client.post("/memory/1", data={"text": draft["text"], "expected_revision": 2, "horizon": ""})
+            self.assertNotIn('id="goals"', client.get("/").text)
+            self.assertIn("Run a pilot", client.get("/memory").text)
+            self.assertIn("/commitments/1#revision-1", client.get("/memory/1").text)

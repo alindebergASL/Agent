@@ -97,6 +97,10 @@ class CommitmentToolTests(TestCase):
         page = tool_outputs(self.records)["list"]
         history = {row["revision"]: row for row in page["changes"]}
         self.assertEqual(history[3]["author"], "agent")
+        self.assertEqual(history[3]["field_changes"], {
+            "owner": {"from": "", "to": "Alex", "editor_role": "agent"}})
+        self.assertEqual(history[5]["field_changes"], {
+            "due_date": {"from": "2026-12-14", "to": "", "editor_role": "user"}})
         self.assertEqual(history[3]["user_field_revisions"]["due_date"], 2)
         self.assertNotIn("owner", history[3]["user_field_revisions"])
         self.assertNotIn("due_date", history[4]["user_field_revisions"])

@@ -132,3 +132,13 @@ li + li { margin-top: .2rem; }
 .csv-calculations mark { padding: .12rem .35rem; border-radius: .25rem; background: #dfeddd; color: #21472f; font-weight: 650; white-space: pre-wrap; }
 .memory-add summary { font-weight: 600; margin-bottom: .65rem; }
 .turn:target { background: var(--paper); outline: .3rem solid var(--paper); }
+
+.goal-editor { margin-bottom: 1.25rem; }
+.goal-editor select { font: inherit; margin: .3rem 0; padding: .45rem .65rem; max-width: 100%; }
+.goal-editor details { margin-top: 1rem; }
+.goal-editor summary { color: var(--accent); font-weight: 600; cursor: pointer; }
+.goal-choices { max-height: 17rem; overflow-y: auto; margin-top: .6rem; background: var(--paper); border-radius: .5rem; }
+.goal-choices label { display: flex; align-items: flex-start; gap: .6rem; padding: .6rem; cursor: pointer; overflow-wrap: anywhere; }
+.goal-choices label + label { border-top: 1px solid var(--line); }
+.goal-choices input { flex-shrink: 0; margin-top: .3rem; width: 1rem; height: 1rem; accent-color: var(--accent); }
+.goal-choices small { display: block; font-weight: 400; color: var(--soft); }

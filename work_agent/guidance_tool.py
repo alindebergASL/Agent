@@ -3,6 +3,7 @@
 import json
 from datetime import datetime
 
+from .guidance import HORIZONS
 from .scheduling import PACIFIC
 
 
@@ -16,6 +17,9 @@ def schema(tool):
             "scope": {"type": "string", "enum": ["assignment", "responsibility", "personal"]},
             "item_id": {"type": ["integer", "null"], "description": "Existing guidance id, null for new."},
             "expected_revision": {"type": ["integer", "null"], "description": "Current revision, null for new."},
+            "horizon": {"type": ["string", "null"], "enum": [*HORIZONS, None],
+                        "description": "Only for a personal goal the user explicitly calls short, medium or "
+                        "long term. Otherwise null, which preserves an existing horizon."},
             "excerpt": {"type": "string", "description": "Up to 500 characters. This exact text becomes the "
                         "instruction on save, or records the request to retire it."},
         },
@@ -32,6 +36,8 @@ CAPTURE = (
     "files, access or permissions. If future scope is unclear, "
     "keep the change local and ask when needed. Save independent instructions separately. "
     "When changing or retiring an existing instruction use its id, scope and revision. "
+    "Never infer a goal horizon from a date, a priority or an ordinary task. Include the user's own "
+    "time horizon in a goal excerpt. Only the user links commitments to goals in Memory. "
     "Keep one-time exceptions separate from standing guidance. Leave unrelated items alone. "
     "Only report a memory change after successful staging. Explain briefly what applies now and next time."
 )
@@ -60,7 +66,9 @@ def context(snapshot):
         "schedule_id": snapshot["schedule_id"],
         "items": [
             {**{k: row[k] for k in ("id", "revision", "scope", "text")},
-             "saved_on": datetime.fromtimestamp(row["updated_at"], PACIFIC).date().isoformat(),
+             **({"horizon": row["horizon"]} if "horizon" in row else {}),
+             "saved_on": datetime.fromtimestamp(row.get("text_saved_at", row["updated_at"]),
+                                                PACIFIC).date().isoformat(),
              "url": f"/memory/{row['id']}#revision-{row['revision']}"}
             for row in snapshot["items"]
         ],
@@ -72,9 +80,8 @@ def dispatch(call, stage):
         return {"error": "Guidance changes require a direct call on a user request."}
     try:
         fields = json.loads(call.get("arguments", ""))
-        if not isinstance(fields, dict) or fields.keys() != {
-            "action", "scope", "item_id", "expected_revision", "excerpt"
-        }:
+        required = {"action", "scope", "item_id", "expected_revision", "excerpt"}
+        if not isinstance(fields, dict) or fields.keys() - {"horizon"} != required:
             raise ValueError("Supply the action, scope, item_id, expected_revision and excerpt.")
         return {"staged_guidance": stage(**fields)}
     except (TypeError, ValueError) as exc:
