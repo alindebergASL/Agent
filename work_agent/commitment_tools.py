@@ -63,14 +63,20 @@ GOAL_REVIEW = (
     "deadline. Explain material tradeoffs and cite both goal_url and the linked item_url. If a goal has "
     "no linked steps, only completed steps or is waiting on others, flag the most useful gap and suggest "
     "one concrete next action as a proposal. Name a specific decision, question or small deliverable "
-    "that advances the goal. For completed steps, say what the user can now decide or prepare. "
+    "that advances the goal. Check completion_basis on done links even when changes is empty. "
+    "For manual_status_only say ‘marked done’ and keep any action that depends on the outcome "
+    "conditional on confirmation. Only treat an outcome as confirmed by explicit evidence. "
     "Avoid generic advice to identify the next step. If a key fact is missing, ask the question "
     "that would resolve it. Do not imply the goal is achieved, stalled or has no work outside "
     "these links. Never invent an owner, a deadline, a link or a commitment."
 )
 
 
-REVIEW_WINDOW = (
+REVIEW_ORDER = (
+    "In the first sentence, name and link the highest-priority current obligation, its owner "
+    "when known and why it leads, even if unchanged. Weigh deadlines, dependencies and explicit "
+    "priorities across all current items. A recent status edit alone never outranks work due today. "
+    "If no obligation remains, say so. Then summarize changes, including the time window. "
     "Both reviews share changes. Only describe entries in changes as new. Refer to the last "
     "attention review when window.previous_attention_task_id is present, or the last morning "
     "brief when window.previous_brief_task_id is present. If window.since_date is set, give "
@@ -82,18 +88,18 @@ REVIEW_WINDOW = (
 
 REVIEW_INSTRUCTIONS = (
     "Give a concise personal chief-of-staff review based on read_commitments at offset 0. "
-    "Explain what needs the user's attention today and why, what they are "
-    "waiting for, and material changes since the previous review. Ground priorities in actual due dates "
-    "and explain any dependency that determines the recommended order of work. Use item_url links. "
+    + REVIEW_ORDER +
+    "Explain what the user is waiting for and any dependency that determines the order of work. "
+    "Use item_url links. "
     "If other_open_items or remaining_changes is positive, state that count and explain the limited coverage. "
-    "If there are no open actions or changes, say so. " + REVIEW_WINDOW + REVIEW_EVIDENCE
+    "If there are no changes, say so. " + REVIEW_EVIDENCE
 )
 
 MORNING_BRIEF_INSTRUCTIONS = (
     "Write a concise morning brief across the user's tracked commitments. Call read_commitments at "
     "offset 0 and follow every next_offset before answering. Use today for relative dates. "
-    "Lead with the decision or newly actionable task that most needs attention across projects. "
-    "Explain what it unblocks. If you prioritize an undated follow-up over overdue work, cite "
+    + REVIEW_ORDER +
+    "Explain what the priority unblocks. If you prioritize an undated follow-up over overdue work, cite "
     "the dependency or user priority that makes the follow-up more urgent. "
     "Use project names supported by titles or source text, including a "
     "project named in the upload's source_first_line. "
@@ -109,7 +115,7 @@ MORNING_BRIEF_INSTRUCTIONS = (
     "the current selection. If remaining_changes is positive, state how many revisions remain for "
     "another brief. Each brief continues through the outstanding changes. "
     "Link decisions, waiting items and material changes to their exact item_url revisions. "
-    + REVIEW_WINDOW + REVIEW_EVIDENCE
+    + REVIEW_EVIDENCE
 )
 
 PAGE_SIZE = 20

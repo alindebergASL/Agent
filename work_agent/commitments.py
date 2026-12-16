@@ -379,6 +379,10 @@ class CommitmentStore:
                 from .guidance import active_goals
                 goals = active_goals(db)
                 if goals:
+                    # A done step may appear only on a goal after its change was
+                    # reviewed. Resolve its status from the same snapshot as the link.
+                    _add_revision_context(db, [link for goal in goals for link in goal["links"]
+                                               if link["status"] == "done"])
                     result["goals"] = goals
             return result
 
@@ -422,7 +426,10 @@ class CommitmentStore:
         if kind not in ("attention", "morning"):
             raise ValueError("Unknown commitment review kind.")
         if request is None:
-            request = MORNING_QUESTION if kind == "morning" else (
+            request = (
+                "What needs attention first today, even if unchanged? Lead with that and who owns it. "
+                "Then summarize what changed and who I'm waiting on."
+            ) if kind == "morning" else (
                 "What needs my attention today? Explain the top priority and who owns it. Suggest a next step "
                 "for me, identify what I am waiting on and summarize changes since my last review.")
         task_id = uuid.uuid4().hex
