@@ -108,6 +108,38 @@ class GoalStorageTests(unittest.TestCase):
             self.assertNotIn("goals", pages[-1])
         self.assertNotIn(later["id"], [row["id"] for page in pages for row in page["items"]])
 
+    def test_done_goal_links_keep_the_status_revision_outside_the_review_lists(self):
+        self.store.save_commitment({"title": "Approve pilot"})
+        self.store.save_commitment({"title": "Deliver notes", "status": "waiting"})
+        self.edit("Launch pilot.", horizon="short", commitment_ids=[1, 2])
+        self.store.save_commitment({"status": "done"}, item_id=1, expected_revision=1)
+        confirmation = "Riley delivered the notes."
+        self.start(confirmation)
+        self.store.stage_commitment(self.task, self.turn, {"status": "done"}, item_id=2,
+                                    expected_revision=1, source_excerpt=confirmation)
+        self.store.complete(self.task, "Saved.", turn_id=self.turn)
+        for item_id in (1, 2):
+            self.store.save_commitment({"owner": "Riley"}, item_id=item_id, expected_revision=2)
+        for i in range(commitments.BRIEF_DONE_LIMIT):
+            latest = self.store.save_commitment({"title": f"Finished {i}", "status": "done"})
+        task = self.store.start_commitment_review("morning")
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.record_commitment_review_read(task, turn, latest["sequence"])
+        self.store.complete(task, "Reviewed.", turn_id=turn)
+        self.store.initialize()
+        for page in (self.store.morning_brief_snapshot("2026-12-15"), self.store.commitment_review_snapshot(20)):
+            self.assertEqual(page["changes"], [])
+            self.assertFalse({1, 2} & {r["id"] for r in page["items"]})
+            manual, sourced = page["goals"][0]["links"]
+            self.assertEqual((manual["revision"], sourced["revision"]), (3, 3))
+            self.assertEqual(manual["completion_basis"], {"kind": "manual_status_only", "revision": 2})
+            self.assertEqual(sourced["completion_basis"], {"kind": "source_update", "revision": 2})
+        self.store.save_commitment({"status": "open"}, item_id=1, expected_revision=3)
+        reopened = self.store.commitment_review_snapshot(20)["goals"][0]["links"][0]
+        self.assertNotIn("completion_basis", reopened)
+        self.assertEqual(self.store.guidance_history(1)[0]["links"][0]["revision"], 1)
+
     def test_links_do_not_extend_a_time_limited_priority(self):
         text = "For this week, prioritize the pilot."
         self.edit(text, horizon="short")

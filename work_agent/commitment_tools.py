@@ -30,7 +30,10 @@ REVIEW_EVIDENCE = (
     "user_field_revisions identifies the revision of the user's edit that set a current field. "
     "That saved edit supersedes conflicting wording in an earlier note, including a deadline the "
     "user moved or cleared. Use field_changes to describe edits from old to new values. "
-    "Use owner for responsibility and author or editor_role only for the role that saved the edit. "
+    "Use the named owner for responsibility. Refer to that person as ‘you’ or ask the reader to "
+    "perform their task only when the user explicitly identifies themselves as that owner. "
+    "Open status and personal goals do not establish identity. Use author and editor_role only "
+    "for the role that saved an edit. Keep suggested follow-ups distinct from assigned work. "
     "For manual_status_only say the task ‘is marked done’, including in headings. A prior promise "
     "may still be attached. Only name the editor or performer, or claim approval or delivery, "
     "when the source explicitly confirms it. "
@@ -46,8 +49,8 @@ INSTRUCTIONS = (
     "actions by meaning, owner and source, including completed items. Capture explicit promises and "
     "decisions needed; leave suggestions and speculative ideas out. For a handoff, close the delivered "
     "action and track the new owner's next action separately. Preserve manual edits when earlier evidence "
-    "is repeated. Stage only the fields changed by fresh evidence. Use 'waiting' for a commitment owed "
-    "by someone else, 'open' for the user's next action, and 'done' for delivered work. "
+    "is repeated. Stage only the fields changed by fresh evidence. Use 'waiting' for a commitment "
+    "the user is waiting on, 'open' for an outstanding action, and 'done' for delivered work. "
     "Use only stated owners and dates. For a read-only review, read all pages, then explain the next "
     "action and why it matters, who owes what, and material changes since the previous review. "
     "Use today in the receipt for relative dates and link specific items with their item_url. " + REVIEW_EVIDENCE
@@ -60,30 +63,43 @@ GOAL_REVIEW = (
     "deadline. Explain material tradeoffs and cite both goal_url and the linked item_url. If a goal has "
     "no linked steps, only completed steps or is waiting on others, flag the most useful gap and suggest "
     "one concrete next action as a proposal. Name a specific decision, question or small deliverable "
-    "that advances the goal. For completed steps, say what the user can now decide or prepare. "
+    "that advances the goal. Check completion_basis on done links even when changes is empty. "
+    "For manual_status_only say ‘marked done’ and keep any action that depends on the outcome "
+    "conditional on confirmation. Only treat an outcome as confirmed by explicit evidence. "
     "Avoid generic advice to identify the next step. If a key fact is missing, ask the question "
     "that would resolve it. Do not imply the goal is achieved, stalled or has no work outside "
     "these links. Never invent an owner, a deadline, a link or a commitment."
 )
 
 
+REVIEW_ORDER = (
+    "In the first sentence, name and link the highest-priority current obligation, its owner "
+    "when known and why it leads, even if unchanged. Weigh deadlines, dependencies and explicit "
+    "priorities across all current items. A recent status edit alone never outranks work due today. "
+    "If no obligation remains, say so. Then summarize changes, including the time window. "
+    "Both reviews share changes. Only describe entries in changes as new. Refer to the last "
+    "attention review when window.previous_attention_task_id is present, or the last morning "
+    "brief when window.previous_brief_task_id is present. If window.since_date is set, give "
+    "that starting date at midnight in window.timezone. Include outstanding changes that earlier "
+    "reviews did not cover. Distinguish current priorities from new changes. Leave internal tracking "
+    "terms out of the answer. "
+)
+
+
 REVIEW_INSTRUCTIONS = (
     "Give a concise personal chief-of-staff review based on read_commitments at offset 0. "
-    "Explain what needs the user's attention today and why, what they are "
-    "waiting for, and material changes since the previous review. Ground priorities in actual due dates "
-    "and explain any dependency that determines the recommended order of work. Use item_url links. "
+    + REVIEW_ORDER +
+    "Explain what the user is waiting for and any dependency that determines the order of work. "
+    "Use item_url links. "
     "If other_open_items or remaining_changes is positive, state that count and explain the limited coverage. "
-    "If there are no open actions or changes, say so. " + REVIEW_EVIDENCE
+    "If there are no changes, say so. " + REVIEW_EVIDENCE
 )
 
 MORNING_BRIEF_INSTRUCTIONS = (
     "Write a concise morning brief across the user's tracked commitments. Call read_commitments at "
-    "offset 0 and follow every next_offset before answering. Use a short time cue such as "
-    "‘Since your last brief’ when window.previous_brief_task_id is present. Include earlier changes "
-    "it did not cover. Otherwise state the start at midnight on window.since_date in window.timezone. "
-    "Use today for relative dates. Leave internal tracking terms out of the brief. "
-    "Lead with the decision or newly actionable task that most needs attention across projects. "
-    "Explain what it unblocks. If you prioritize an undated follow-up over overdue work, cite "
+    "offset 0 and follow every next_offset before answering. Use today for relative dates. "
+    + REVIEW_ORDER +
+    "Explain what the priority unblocks. If you prioritize an undated follow-up over overdue work, cite "
     "the dependency or user priority that makes the follow-up more urgent. "
     "Use project names supported by titles or source text, including a "
     "project named in the upload's source_first_line. "
@@ -138,9 +154,10 @@ class CommitmentTools:
                                                  morning_brief=self.morning_brief)
         result["today"] = self.today
         if self.morning_brief:
-            result.update(window=data["window"], other_done_items=data["other_done_items"])
+            result["other_done_items"] = data["other_done_items"]
         if self.review:
-            result.update(other_open_items=data["other_open_items"], remaining_changes=data["remaining_changes"])
+            result.update(window=data["window"], other_open_items=data["other_open_items"],
+                          remaining_changes=data["remaining_changes"])
         if self.review and offset == 0 and data.get("goals"):
             result["goals"] = [
                 {"id": goal["id"], "revision": goal["revision"], "horizon": goal["horizon"],

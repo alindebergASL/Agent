@@ -142,6 +142,7 @@ class EvidenceWaitWorkflowTests(unittest.TestCase):
             self.assertIn("A-10", client.get(wrong["evidence"][0]).text)
             history = client.get(task + "/history").json()
             self.assertEqual((history["status"], len(history["turns"])), ("waiting", 1))
+            self.assertIn("<li>Waiting for evidence.</li>", client.get(task).text)
             self.assertEqual(history["deliveries"], [{"name": "recommendation.md", "saved": False}])
             self.assertEqual(client.get(artifact).status_code, 404)
 

@@ -183,12 +183,16 @@ class TurnControlTests(unittest.TestCase):
             with TestClient(create_app(data_dir=self.data, model=model)) as client:
                 try:
                     url, old = self.delayed_comparison(client, model)
+                    self.assertEqual(client.get(url).text.count("<li>Waiting for the model.</li>"), 1)
                     queued_url = self.submit(client, "This queued assignment should never run.")
                     queued = self.task_history(client, queued_url)["turns"][-1]
                     self.assertEqual(queued["status"], "queued")
                     self.control(client, queued_url, "stop", queued["id"])
                     self.control(client, url, "stop", old["id"])
                     self.assertEqual(self.task_history(client, url)["status"], "stopped")
+                    stopped_page = client.get(url).text
+                    self.assertIn("<li>Stopped.</li>", stopped_page)
+                    self.assertNotIn("Waiting for the model.", stopped_page)
                     model.release.set()
                     marker_url = self.submit(client, MARKER)
                     self.wait_for_status(client, marker_url, "completed")
@@ -257,6 +261,7 @@ class TurnControlTests(unittest.TestCase):
         old = store.get_run(task_id)["turn_id"]
         receipt = {"type": "function_call_output", "call_id": "read-before-restart", "output": "source read"}
         store.record_step(task_id, receipt, turn_id=old)
+        store.progress(task_id, "Waiting for the model.", turn_id=old)
         store.stage(task_id, "pending.md", "Unpublished draft.\n", turn_id=old)
 
         with TestClient(create_app(data_dir=self.data, model=ResumeModel())) as client:
@@ -264,8 +269,12 @@ class TurnControlTests(unittest.TestCase):
             interrupted = self.task_history(client, task_url)
             self.assertEqual(interrupted["status"], "interrupted")
             self.assertEqual(interrupted["turns"][-1]["steps"], [receipt])
+            self.assertIn("<li>Interrupted.</li>", client.get(task_url).text)
             self.control(client, task_url, "continue", old)
             completed = self.wait_for_status(client, task_url, "completed")
+            resumed = client.get(task_url).text
+            self.assertIn("<li>Completed.</li>", resumed)
+            self.assertNotIn("<li>Interrupted.</li>", resumed)
             self.assertEqual([turn["status"] for turn in completed["turns"]], ["interrupted", "completed"])
             self.assertEqual(completed["turns"][0]["steps"], [receipt])
             self.assertEqual(completed["turns"][1]["kind"], "continuation")

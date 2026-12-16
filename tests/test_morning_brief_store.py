@@ -37,14 +37,19 @@ class MorningBriefStoreTests(unittest.TestCase):
             ])
         first = self.store.morning_brief_snapshot("2026-03-09")
         self.assertEqual(first["window"], dict(since_date="2026-03-08", timezone="America/Los_Angeles",
-                                               previous_brief_task_id=None))
+                                               previous_brief_task_id=None, previous_attention_task_id=None))
         self.assertEqual([row["id"] for row in first["changes"]], [yesterday["id"], recent["id"]])
         self.assertEqual({row["id"] for row in first["items"]}, {old["id"], yesterday["id"], recent["id"]})
 
         self.review("morning", first["cursor"], complete=False)
+        self.assertEqual(self.store.morning_brief_snapshot("2026-03-09"), first)
         attention = self.review("attention", recent["sequence"])
         self.store.initialize()
-        self.assertEqual(self.store.morning_brief_snapshot("2026-03-09"), {**first, "latest_review_task_id": attention})
+        after_attention = self.store.morning_brief_snapshot("2026-03-09")
+        self.assertEqual(after_attention["items"], first["items"])
+        self.assertEqual(after_attention["changes"], [])
+        self.assertIsNone(after_attention["window"]["since_date"])
+        self.assertEqual(after_attention["window"]["previous_attention_task_id"], attention)
         morning = self.review("morning", first["cursor"])
         repeat = self.store.morning_brief_snapshot("2026-03-09")
         self.assertEqual(repeat["changes"], [])
@@ -61,7 +66,42 @@ class MorningBriefStoreTests(unittest.TestCase):
         self.assertIsNone(later["window"]["since_date"])
         self.assertEqual(later["latest_review_task_id"], attention)
         self.review("morning", later["cursor"])
-        self.assertEqual(self.store.commitments_snapshot()["reviewed_cursor"], recent["sequence"])
+        self.assertEqual(self.store.commitments_snapshot()["reviewed_cursor"], changed["sequence"])
+
+    def test_switching_review_types_preserves_unread_backlog_and_inflight_edits(self):
+        for index in range(24):
+            self.store.save_commitment({"title": f"Update {index}"})
+        first = self.store.commitment_review_snapshot(20)
+        self.assertEqual(first["remaining_changes"], 4)
+        attention = self.review("attention", first["cursor"])
+        with self.store._connection() as db:
+            db.execute("UPDATE commitment_revisions SET updated_at='2024-01-01T12:00:00.000Z'")
+        pending = self.store.morning_brief_snapshot("2026-12-16")
+        self.assertEqual([row["sequence"] for row in pending["changes"]], [21, 22, 23, 24])
+        self.assertEqual(pending["window"]["previous_attention_task_id"], attention)
+        self.review("morning", pending["cursor"], complete=False)
+        self.assertEqual(self.store.commitment_review_snapshot(20)["changes"], pending["changes"])
+        late = self.store.save_commitment({"title": "Added while the brief was being written"})
+        morning = self.review("morning", pending["cursor"])
+        # A previously issued lower snapshot completing late cannot roll back coverage.
+        self.review("attention", first["cursor"])
+        again = self.store.commitment_review_snapshot(20)
+        self.assertEqual(again["window"]["previous_brief_task_id"], morning)
+        self.assertEqual([row["sequence"] for row in again["changes"]], [late["sequence"]])
+
+    def test_failed_review_does_not_hide_edits_from_either_view(self):
+        first = self.store.save_commitment({"title": "Write the agenda"})
+        self.review("morning", first["sequence"])
+        change = self.store.save_commitment({"due_date": "2026-12-22"}, item_id=1, expected_revision=1)
+        task = self.store.start_commitment_review("attention")
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.record_commitment_review_read(task, turn, change["sequence"])
+        self.store.fail(task, "Model failed", turn_id=turn)
+        self.store.initialize()
+        for page in (self.store.morning_brief_snapshot("2026-12-18"), self.store.commitment_review_snapshot(20)):
+            self.assertEqual([r["sequence"] for r in page["changes"]], [change["sequence"]])
+            self.assertIsNone(page["latest_review_task_id"])
 
     def test_older_revisions_stay_outside_empty_first_window(self):
         old = self.store.save_commitment({"title": "An existing obligation"})
@@ -106,7 +146,9 @@ class MorningBriefStoreTests(unittest.TestCase):
         self.assertIsNone(current["latest_morning_brief_task_id"])
         morning = self.store.morning_brief_snapshot("2020-01-01")
         self.assertIsNone(morning["window"]["previous_brief_task_id"])
-        self.assertEqual([row["id"] for row in morning["changes"]], [old["id"]])
+        self.assertEqual(morning["window"]["previous_attention_task_id"], attention)
+        self.assertEqual(morning["changes"], [])
+        self.assertEqual([row["id"] for row in morning["items"]], [old["id"]])
 
     def test_source_heading_is_a_bounded_excerpt_for_contextual_project_names(self):
         header = "Harbor office modernization — " + "Scope " * 80
