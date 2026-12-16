@@ -23,6 +23,28 @@ def _current_brief(db, brief, today):
     return set(map(tuple, supplied)) == {(item["id"], item["revision"]) for item in current["items"]}
 
 
+def _focus(db, opened):
+    """Surface a deadline, leaving the choice between tied commitments to the review."""
+    if not opened:
+        return None, [], None
+    deadline = min((item["due_date"] for item in opened if item["due_date"]), default="")
+    day = date.fromisoformat(deadline) if deadline else None
+    candidates = [item for item in opened if item["due_date"] == deadline]
+    if len(candidates) > 1:
+        return None, candidates, day
+
+    item, = candidates
+    previous_day = None
+    if deadline and item["revision"] > 1:
+        # Skip unrelated edits, but don't bridge a gap when the date was cleared.
+        previous = db.execute("""SELECT due_date FROM commitment_revisions
+            WHERE id=? AND revision<? AND due_date!=?
+            ORDER BY revision DESC LIMIT 1""", (item["id"], item["revision"], deadline)).fetchone()
+        if previous and previous["due_date"]:
+            previous_day = date.fromisoformat(previous["due_date"])
+    return dict(item, previous_due_day=previous_day), [], day
+
+
 def snapshot(db, tasks, now):
     local = now.astimezone(PACIFIC)
     today = local.date()
@@ -50,8 +72,11 @@ def snapshot(db, tasks, now):
     items, _ = commitments.current_items(db, where="AND status!='done'", order="sequence DESC")
     waiting = [item for item in items if item["status"] == "waiting"]
     opened = [item for item in items if item["status"] == "open"]
+    focus_item, focus_choices, focus_day = _focus(db, [] if questions else opened)
+    undated = [item for item in opened if not item["due_date"]
+               and (not focus_item or item["id"] != focus_item["id"])][:2]
     upcoming = [{"day": date.fromisoformat(item["due_date"]), "item": item}
-                for item in items if item["due_date"]]
+                for item in items if item["due_date"] and (not focus_item or item["id"] != focus_item["id"])]
     upcoming.sort(key=lambda entry: entry["day"])
     upcoming = upcoming[:3]
     schedule = db.execute("SELECT next_run_at FROM weekly_schedules WHERE stopped_at IS NULL").fetchone()
@@ -75,12 +100,14 @@ def snapshot(db, tasks, now):
         ORDER BY a.rowid DESC LIMIT 4""").fetchall()
     has_commitments = db.execute("SELECT 1 FROM commitment_revisions LIMIT 1").fetchone() is not None
     goals = guidance.active_goals(db)
+    commitments.add_goal_completion_context(db, goals)
     for goal in goals:
         goal["coverage"] = guidance.goal_coverage(goal)
         goal["label"] = _goal_label(goal["text"], goal["horizon"])
     return dict(day=today, greeting=greeting, has_commitments=has_commitments, goals=goals,
                 questions=questions, active=active, waiting=waiting,
-                opened=opened, upcoming=upcoming, brief=brief, fresh=fresh, files=files)
+                focus_item=focus_item, focus_choices=focus_choices, focus_day=focus_day,
+                opened=opened, undated=undated, upcoming=upcoming, brief=brief, fresh=fresh, files=files)
 
 
 def _goal_label(text, horizon):

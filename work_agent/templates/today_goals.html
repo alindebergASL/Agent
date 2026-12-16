@@ -1,3 +1,7 @@
+{% macro completion(link) -%}
+  {{ 'Done · Source linked' if link.completion_basis.kind == 'source_update' else 'Marked done · Unconfirmed' }}
+{%- endmacro %}
+
 {% macro summary(goal) %}
   <article>
     <h3><a href="{{ url_for('memory_detail', item_id=goal.id) }}">{{ goal.label|truncate(150) }}</a></h3>
@@ -6,17 +10,24 @@
     {% else %}
       {% set opened = goal.links|selectattr('status', 'equalto', 'open')|list %}
       {% set waiting = goal.links|selectattr('status', 'equalto', 'waiting')|list %}
-      <details{% if goal.links|length == 1 and goal.coverage != 'all_done' %} open{% endif %}>
+      {% set done = goal.links|selectattr('status', 'equalto', 'done')|list %}
+      {% set manual = done|selectattr('completion_basis.kind', 'equalto', 'manual_status_only')|list|length %}
+      {% set single = goal.links|length == 1 %}
+      <details{% if single and not done %} open{% endif %}>
         <summary>
-          {% if goal.coverage == 'all_done' %}All linked steps done
+          {% if single and done %}{{ completion(done[0]) }}
+          {% elif goal.coverage == 'all_done' %}{{ done|length }} marked done{% if manual %} · {{ manual }} unconfirmed{% endif %}
           {% elif goal.coverage == 'waiting' and waiting|length == 1 %}Waiting on {{ waiting[0].owner or 'someone else' }}
           {% elif goal.coverage == 'waiting' %}{{ waiting|length }} waiting
           {% else %}{{ opened|length }} open{% if waiting %} · {{ waiting|length }} waiting{% endif %}{% endif %}
+          {% if manual and goal.coverage != 'all_done' %} · {{ manual }} unconfirmed{% endif %}
         </summary>
         {% for link in goal.links %}
-          <a class="goal-link" href="{{ url_for('commitment_detail', item_id=link.id) }}#revision-{{ link.revision }}">{{ link.title|truncate(125) }}
-            {% if goal.links|length > 1 or link.due_date or (link.owner and link.status == 'open') %}
-            <small>{% if goal.links|length > 1 %}{{ link.status|capitalize }} · {% endif %}{{ link.owner or 'Unassigned' }}{% if link.due_date and link.status != 'done' %} · Due {{ link.due_date }}{% endif %}</small>
+          <a class="goal-link" href="{{ item_url(link) }}#revision-{{ link.revision }}">{{ link.title|truncate(125) }}
+            {% if link.status == 'done' %}
+              {% if not single %}<small>{{ completion(link) }}</small>{% endif %}
+            {% elif not single or link.due_date or (link.owner and link.status == 'open') %}
+            <small>{% if not single %}{{ link.status|capitalize }} · {% endif %}{{ link.owner or 'Unassigned' }}{% if link.due_date %} · Due {{ link.due_date }}{% endif %}</small>
             {% endif %}
           </a>
         {% endfor %}

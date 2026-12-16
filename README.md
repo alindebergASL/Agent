@@ -21,11 +21,13 @@ Open `http://127.0.0.1:8000`. The app uses `gpt-6.2-sol` by default. To use Terr
 
 The home page reads the saved workspace. Opening it never requests a model review or marks changes as seen. Set `WORK_AGENT_DISPLAY_NAME` before starting Compose to personalize the greeting. The name is optional and only affects the page. Dates and greetings use Pacific time.
 
-**Morning briefing** shows questions that need your answer ahead of the saved brief. A question waiting for a connected source stays in **Ongoing work** while its watch is active. Before the first brief, the page can show the most recently updated open commitment and its original evidence. When a previous brief expires, Today invites you to refresh it.
+Today puts a direct question first. A question waiting for a connected source stays in **Ongoing work** while its watch is active. Otherwise Today surfaces the earliest dated open commitment, or a single open commitment with no date. If several share the earliest date or all are undated, it shows the count and leaves the choice to you and the briefing. **Coming up** shows up to three other dated items and the next active weekly run.
 
-Choose **Run morning brief** to ask Agent what changed and what should come first. Return to Today for the saved result. A new Pacific day, a commitment edit, or a change to the personal guidance available to that brief removes the old recommendation from the lead. The original remains accessible through **Last morning brief**. This action uses the existing on-demand review and leaves the weekly schedule alone.
+**Open commitment** shows the owner, saved deadline, previous deadline when available, and change history. Choose **Edit commitment** to make a change. **Back to Today** returns to the same section. A manual edit can retain an earlier citation. For linked goals, **Marked done · Unconfirmed** means someone changed the status without recording evidence of completion. It does not establish that an approval or delivery took place.
 
-**Recent files** links to the displayed revisions of up to four published files. **Coming up** shows up to three dated commitments and the next active weekly run. **My commitments** and **Assignments** retain the full lists. Each assignment shows its Pacific start time, its first uploaded filename when available, and a sequence number for morning briefs.
+Choose **Run morning brief** for Agent’s recommendation. **Read full briefing** opens the saved answer with the original citations. It starts expanded when there is no single deadline or question to show. A new Pacific day, a commitment edit, or a change to the personal guidance available to that brief removes the old answer from Today. Use **Update briefing** to refresh it. The original remains accessible through **Last morning brief**. On-demand reviews leave the weekly schedule alone.
+
+Start an assignment directly from Today. **Attach files** opens the upload controls. **Recent files** links to the displayed revisions of up to four published files. **My commitments** and **Assignments** retain the full lists. On phones, use the bottom bar for Today, Tasks, Files and Menu.
 
 To check the page in one sitting, use the [handoff example](examples/commitments/README.md). Open Today before running the first brief, follow the approval citation, then run the brief from Today. Mark the approval done in My commitments and return to Today. The old recommendation should disappear. Run an updated brief, reopen its citations and confirm that the other project's roster is still waiting. Check both wide and phone layouts.
 
@@ -36,19 +38,21 @@ This fixture reproduces a saved brief with five invisible URL prefixes and a sep
 ```bash
 trial=(docker compose -p "agent-brief-check-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
 "${trial[@]}" build app
-"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= app python -m unittest tests.test_today tests.test_artifact_preview -v
+"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= app python -m unittest tests.test_today tests.test_today_focus tests.test_today_detail tests.test_goal_workflow tests.test_artifact_preview -v
 "${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= -p 127.0.0.1:8055:8000 app python -m tests.briefing_fixture
 ```
 
-Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024 and 1440 pixels wide. On narrower screens, open **Menu** for each of **Today**, **Recent files** and **Assignments**. Confirm it closes after each selection, even when selecting Today twice. Check that the briefing scrolls with the page, every line is visible and the two history links are distinguishable. On both Today and **Last morning brief**, follow all five links. In order they open commitment 1 revision 2, commitment 2 revision 2, memory 1 revision 2, commitment 3 revision 1 and memory 2 revision 1. Change a priority in Memory. Today should now offer **Update briefing** without promoting a stale recommendation. Model actions are disabled in this fixture. Stop it with Ctrl+C.
+Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024, 1194 and 1440 pixels wide. **Open commitment** should be visible without scrolling. Check Alex’s deadline move from December 22 to December 15, open the saved revision, then go back to Today. The pilot step should show **Marked done · Unconfirmed**, and Morgan’s feedback should still be waiting. The fixture preserves an older answer verbatim to test its links. Its wording about approval predates the attribution fix.
 
-In **Assignments** open **Calculate outstanding quantities**. At all three widths check that `000731`, `731` and `A-19` remain intact and the headings are readable. Follow the link to warehouse.csv line 5 and check for `000731,8`. From the assignment, **← Assignments** should bring the history heading into view. This fixture replays saved text, so use the separate live calculation check to verify tool behavior.
+Use **Read full briefing**, then **Last morning brief**. In both views the five links should open commitment 1 revision 2, commitment 2 revision 2, memory 1 revision 2, commitment 3 revision 1 and memory 2 revision 1. Confirm Menu closes on navigation. In **Assignments** open **Calculate outstanding quantities**. Check that `000731`, `731` and `A-19` remain intact. Follow warehouse.csv line 5 to `000731,8`. From the assignment, **← Assignments** should bring the history heading into view.
 
-While the fixture is running, you can automate the layout and return-link checks from a second terminal on the browser host with Python Playwright and Chromium installed. Match the port to the fixture. The phone and tablet runs check for 11 separate, non-overlapping touch targets at least 44 CSS pixels wide and tall. The script taps each citation and checks that the original line opens.
+Run this before changing the fixture. Use a second terminal on a host with Python Playwright and Chromium. Match the port to the fixture. The test follows all five saved citations, opens the deadline history and exercises the attachment control without submitting anything. On touch layouts it also taps all 11 table links and checks for non-overlapping targets of at least 44 by 44 CSS pixels. Omit `--screenshots` to run without saving images.
 
 ```bash
-python tests/check_briefing_layout.py --port 8055
+python tests/check_briefing_layout.py --port 8055 --screenshots /tmp/agent-today-layout
 ```
+
+Finally, change a priority in Memory. Today should now offer **Update briefing** without the stale answer. Model actions are disabled in this fixture. Stop it with Ctrl+C. Use the live handoff example above to evaluate current recommendations.
 
 ## Read from connected systems
 

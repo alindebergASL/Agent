@@ -1,6 +1,7 @@
 """Dashboard pages for the shared commitments list."""
 
 import asyncio
+from datetime import date
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
@@ -22,14 +23,26 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             status_code=status,
         )
 
+    def from_today(request):
+        return request.query_params.get("from") == "today"
+
+    def detail_url(request, route, item_id):
+        url = request.url_for(route, item_id=item_id)
+        return url.include_query_params(**{"from": "today"}) if from_today(request) else url
+
     def detail_page(request, item_id, *, draft=None, conflict_draft=None, error=None, status=200):
         history = store.commitment_history(item_id)
         if not history:
             raise HTTPException(404, "Commitment not found.")
         item = history[-1]
+        due_day = date.fromisoformat(item["due_date"]) if item["due_date"] else None
+        previous_due = next((row["due_date"] for row in reversed(history)
+                             if row["due_date"] != item["due_date"]), None)
         return templates.TemplateResponse(
             request=request, name="commitment.html",
             context={"item": item, "history": list(reversed(history)), "draft": item if draft is None else draft,
+                     "from_today": from_today(request), "edit_url": detail_url(request, "edit_commitment", item_id),
+                     "due_day": due_day, "previous_due": date.fromisoformat(previous_due) if previous_due else None,
                      "conflict_draft": conflict_draft, "error": error},
             status_code=status,
         )
@@ -90,7 +103,7 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             return detail_page(request, item_id, error=str(exc), draft=None if complete else fields, status=422)
         if complete or item_id is None:
             return redirect(request, "commitments")
-        return redirect(request, "commitment_detail", item_id=saved["id"])
+        return RedirectResponse(detail_url(request, "commitment_detail", saved["id"]), status_code=303)
 
     @app.post("/commitments")
     async def add_commitment(request: Request):

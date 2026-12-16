@@ -154,6 +154,68 @@ class TodayTests(unittest.TestCase):
         self.assertEqual(self.store.run_history(task)["turns"][0]["response"], RETIREMENT_BRIEF)
         self.assertEqual(RETIREMENT_BRIEF.count("\u200b"), 5)
 
+    def test_deadline_and_its_history_remain_actionable_beside_a_saved_brief(self):
+        self.now = FIXED_NOW
+        task = seed_briefing(self.store)
+        history = self.store.run_history(task)
+        page = self.home()
+        card, rest = page.split('id="briefing"', 1)[1].split('<details class="saved-brief">')
+        self.assertIn("Prepare the forum agenda", card)
+        self.assertIn("Alex", card)
+        self.assertIn("Due today", card)
+        self.assertIn("December 22", card)
+        self.assertIn("December 15", card)
+        self.assertIn("Read full briefing", rest)
+        self.assertIn("Marked done · Unconfirmed", rest)
+        self.assertIn("Waiting on Morgan", rest)
+        urls = Links(card).hrefs
+        self.assertEqual([urlsplit(url).query for url in urls], ["from=today", "from=today"])
+        self.assertEqual(urlsplit(urls[1]).fragment, "revision-2")
+        detail = self.client.get(urls[0]).text
+        self.assertIn('id="revision-2"', detail)
+        self.assertIn('/#briefing', detail)
+        self.assertEqual(history, self.store.run_history(task))
+
+        question, turn = self.running("Prepare a forecast.")
+        self.store.wait_for_input(question, "Which quarter?", turn_id=turn)
+        waiting = self.home()
+        self.assertLess(waiting.index("Which quarter?"), waiting.index("Read full briefing"))
+        self.assertNotIn("data-focus-item=", waiting)
+        self.assertIn("/commitments/1?from=today", waiting)
+
+    def test_long_source_shows_actual_quote_and_manual_change_labels_earlier_evidence(self):
+        quote = "Sam will send the memo."
+        original = "Unrelated discussion. " * 25 + quote
+        task = self.store.submit("Track it.", {"notes.txt": original.encode()})
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.stage_commitment(task, turn, {"title": "Send memo", "due_date": "2026-12-09"},
+                                    source_file="notes.txt", source_line=1, source_excerpt=quote)
+        self.store.complete(task, "Saved.", turn_id=turn)
+        self.assertIn(f"<blockquote>{quote}</blockquote>", self.home())
+        self.store.save_commitment({"due_date": "2026-12-11"}, item_id=1, expected_revision=1)
+        page = self.home()
+        self.assertIn("Earlier source", page)
+        self.assertNotIn(quote, page)
+        self.assertIn("notes.txt#L1", page)
+        self.assertIn("December 11", page)
+        self.assertIn("December 9", page)
+
+    def test_single_composer_moves_to_top_for_reuse_and_keeps_the_pinned_file(self):
+        task = seed_table(self.store)
+        home = self.home()
+        self.assertLess(home.index('id="briefing"'), home.index('id="compose"'))
+        reuse = f"/tasks/{task}/uploads/warehouse.csv/new-assignment"
+        page = self.client.get(reuse).text
+        self.assertLess(page.index('id="compose"'), page.index('id="briefing"'))
+        self.assertIn(f'action="http://testserver{reuse}"', page)
+        self.assertIn("warehouse.csv · Original upload", page)
+        for html in (home, page):
+            for field in ("files", "request", "compose"):
+                self.assertEqual(html.count(f'id="{field}"'), 1)
+            self.assertIn('method="post" enctype="multipart/form-data"', html)
+            self.assertIn('type="file" multiple', html)
+
     def test_six_column_answer_preserves_identifiers_and_every_source_link(self):
         task = seed_table(self.store)
         page = self.client.get(f"/tasks/{task}").text

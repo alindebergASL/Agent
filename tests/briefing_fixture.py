@@ -55,14 +55,16 @@ def seed_table(store):
 
 def seed_briefing(store):
     """Supply the actual saved Markdown and synthetic revision targets to the real views."""
-    store.save_commitment({"title": "Prepare the forum agenda", "owner": "Alex"})
+    store.save_commitment({"title": "Prepare the forum agenda", "owner": "Alex", "due_date": "2026-12-22"})
     store.save_commitment({"title": "Approve the pilot plan", "owner": "Alex"})
     store.save_commitment({"title": "Partner feedback", "owner": "Morgan", "status": "waiting"})
     store.save_commitment({"due_date": "2026-12-15"}, item_id=1, expected_revision=1)
     store.save_commitment({"status": "done"}, item_id=2, expected_revision=1)
     store.edit_guidance(item_id=None, expected_revision=None, text="Launch a pilot.")
-    store.edit_guidance(item_id=1, expected_revision=1, text="Launch the pilot.")
-    store.edit_guidance(item_id=None, expected_revision=None, text="Publish a field guide.")
+    store.edit_guidance(item_id=1, expected_revision=1, text="Launch the pilot.",
+                        horizon="short", commitment_ids=[2])
+    store.edit_guidance(item_id=None, expected_revision=None, text="Publish a field guide.",
+                        horizon="medium", commitment_ids=[3])
     for answer in ("Prepare the agenda.", RETIREMENT_BRIEF):
         task = store.start_commitment_review("morning")
         if store.claim() != task:

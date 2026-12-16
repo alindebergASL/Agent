@@ -1,0 +1,81 @@
+{% macro date_label(value) -%}
+  <time datetime="{{ value }}">{{ value.strftime('%B %-d' if value.year == day.year else '%B %-d, %Y') }}</time>
+{%- endmacro %}
+
+<section id="briefing" aria-label="Today's work">
+  {% if questions %}
+    {% set task = questions[0] %}
+    <div class="focus">
+      <div class="eyebrow">Waiting for your input</div>
+      <h2>{{ task.request|truncate(118) }}</h2>
+      <p>{{ task.response|truncate(320) }}</p>
+      <div class="actions">
+        <a class="primary" href="{{ url_for('assignment', task_id=task.id) }}">Answer assignment <span aria-hidden="true">↗</span></a>
+        {% if questions|length > 1 %}<a href="#history">All assignments</a>{% endif %}
+      </div>
+    </div>
+  {% elif focus_item %}
+    {% set item = focus_item %}
+    <div class="focus" data-focus-item="{{ item.id }}" data-revision="{{ item.revision }}">
+      <div class="eyebrow">
+        {% if focus_day == day %}Due today{% elif focus_day and focus_day < day %}Overdue{% elif focus_day %}Next deadline{% else %}Open commitment{% endif %}
+      </div>
+      <h2>{{ item.title }}</h2>
+      <p class="meta">{{ item.owner or 'Unassigned' }}{% if focus_day %} · Due {{ date_label(focus_day) }}{% endif %}</p>
+      {% if item.previous_due_day %}
+        <p>Deadline moved from {{ date_label(item.previous_due_day) }} to {{ 'today' if focus_day == day else date_label(focus_day) }}.</p>
+      {% else %}
+        {{ quote(item) }}
+      {% endif %}
+      <div class="actions">
+        <a class="primary" href="{{ item_url(item) }}">Open commitment <span aria-hidden="true">↗</span></a>
+        <a href="{{ item_url(item) }}#revision-{{ item.revision }}">View history</a>
+        {{ evidence(item) }}
+      </div>
+    </div>
+  {% elif focus_choices %}
+    <div class="focus">
+      <div class="eyebrow">Open commitments</div>
+      <h2>{{ focus_choices|length }} {% if focus_day == day %}due today{% elif focus_day %}due {{ date_label(focus_day) }}{% else %}without a deadline{% endif %}</h2>
+      <a class="primary" href="{{ url_for('commitments') }}">Review commitments <span aria-hidden="true">↗</span></a>
+    </div>
+  {% elif not fresh %}
+    <div class="focus">
+      {% if active %}
+        <div class="eyebrow">In progress</div>
+        <h2>{{ assignment(active[0]) }}</h2>
+        {{ state(active[0]) }}
+      {% elif waiting %}
+        <h2>No open commitments</h2>
+        <p>{{ waiting|length }} waiting on others.</p>
+        <a class="primary" href="#waiting">See who you’re waiting on</a>
+      {% elif goals %}
+        <h2>Choose a next step for your goals</h2>
+        <a class="primary" href="#goals">Review your goals ↓</a>
+      {% elif has_commitments or brief %}
+        <h2>No open commitments</h2>
+        <a href="{{ url_for('commitments') }}">Review commitments ↗</a>
+      {% else %}
+        <h2>What can I take off your list?</h2>
+        <p>Try attaching meeting notes and asking Agent to track the follow-ups.</p>
+        <a href="{{ url_for('commitments') }}#add-commitment">Add a commitment</a>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if fresh %}
+    <details class="saved-brief"{% if not focus_item and not questions %} open{% endif %}>
+      <summary><span>Read full briefing</span><small>Today’s saved brief</small></summary>
+      <div class="artifact-markdown answer" role="region" aria-label="Saved morning briefing">{{ brief.response|assignment_markdown(brief.task_id)|safe }}</div>
+    </details>
+  {% elif brief %}
+    <p class="refresh-hint">Your last briefing is out of date.</p>
+  {% endif %}
+  {% if has_commitments or brief or goals %}
+    <div class="review">
+      {% if brief %}<a href="{{ url_for('assignment', task_id=brief.task_id) }}">Last morning brief</a>
+      {% else %}<span>What changed since yesterday?</span>{% endif %}
+      {{ review_button() }}
+    </div>
+  {% endif %}
+</section>

@@ -1,5 +1,5 @@
 <section class="panel" id="compose">
-  <h2>New assignment</h2>
+  <h2{% if not composing %} class="sr-only"{% endif %}>New assignment</h2>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
   {% if not enabled %}<p class="notice">Set <code>OPENAI_API_KEY</code> and restart the app to submit assignments.</p>{% endif %}
   {% if prior_revision %}
@@ -15,11 +15,20 @@
     {% set submit_url = url_for('submit') %}
   {% endif %}
   <form action="{{ submit_url }}" method="post" enctype="multipart/form-data">
-    <label for="request">What would you like done?</label>
-    <textarea id="request" name="request" rows="3" maxlength="8000" required{% if workbench_enabled %} placeholder="For example, reconcile the attached CSVs and save an Excel workbook with the source rows."{% endif %}>{{ draft }}</textarea>
-    <label for="files">Supporting files</label>
-    {% include "upload_help.html" %}
-    <input id="files" name="files" type="file" multiple aria-describedby="file-help">
-    <button type="submit"{% if not enabled %} disabled{% endif %}>Start assignment</button>
+    <div class="ask">
+      <label class="sr-only" for="request">What would you like done?</label>
+      <textarea id="request" name="request" rows="{{ 4 if composing else 2 }}" maxlength="8000" required placeholder="Ask Agent or start an assignment…">{{ draft }}</textarea>
+      <button type="submit" title="Start assignment"{% if not enabled %} disabled{% endif %}>
+        <span class="sr-only">Start assignment</span>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+      </button>
+    </div>
+    <details class="attachments"{% if error %} open{% endif %}>
+      <summary>Attach files<span id="file-count"></span></summary>
+      <label class="sr-only" for="files">Supporting files</label>
+      <input id="files" name="files" type="file" multiple aria-describedby="file-help">
+      {% include "upload_help.html" %}
+      {% if workbench_enabled %}<p class="help">For example, reconcile the attached CSVs and save an Excel workbook with the source rows.</p>{% endif %}
+    </details>
   </form>
 </section>

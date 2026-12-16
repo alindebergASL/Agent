@@ -14,6 +14,17 @@ if (menu) {
   });
 }
 
+// Keep the selection visible even if the upload panel is folded up again.
+const files = document.querySelector("#compose #files");
+if (files) {
+  const count = document.querySelector("#file-count");
+  const showCount = () => {
+    count.textContent = files.files.length ? " · " + files.files.length + " selected" : "";
+  };
+  files.addEventListener("change", showCount);
+  window.addEventListener("pageshow", showCount);
+}
+
 // Keep the original headers, values and anchors. Narrow columns show a visual
 // copy of each header alongside the value, without repeating it to screen readers.
 for (const table of document.querySelectorAll(".artifact-markdown table")) {

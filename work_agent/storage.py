@@ -747,8 +747,10 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             db.execute("BEGIN")
             tasks = self._task_list(db)
             view = today.snapshot(db, tasks, now)
-        if view["opened"] and not (view["questions"] or view["brief"]):
-            self.add_commitment_review_context(view["opened"][:1])
+        visible = ([view["focus_item"]] if view["focus_item"] else []) + view["undated"]
+        sourced = [item for item in visible if item["author"] == "agent" and item["source_task_id"]]
+        if sourced:
+            self.add_commitment_review_context(sourced)
         return {"tasks": tasks, **view}
 
     def get_task(self, task_id: str) -> dict | None:

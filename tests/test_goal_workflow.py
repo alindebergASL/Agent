@@ -218,8 +218,9 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertEqual(client.post("/commitments/1/complete", data={"expected_revision": 1}).status_code, 200)
         with self.app() as client:
             home = client.get("/").text
-            self.assertIn("All linked steps done", home)
-            self.assertIn("/commitments/1#revision-2", home)
+            self.assertIn("Marked done · Unconfirmed", home)
+            self.assertNotIn("All linked steps done", home)
+            self.assertIn("/commitments/1?from=today#revision-2", home)
             self.assertIn("/memory/1#linked-steps", home)
             self.assertIn("/memory/3#linked-steps", home)
             self.assertNotIn("/memory/2#linked-steps", home)
@@ -246,6 +247,34 @@ class GoalJourneyTests(unittest.TestCase):
             _, outputs = self.run_task(client, "/commitments/review")
             self.assertEqual([g["id"] for g in outputs["read"]["goals"]], [2, 3])
             self.assertEqual(len(self.store.commitment_history(1)), 2)
+
+    def test_goal_cards_distinguish_manual_and_sourced_steps_after_owner_edits(self):
+        self.store.initialize()
+        self.store.save_commitment({"title": "Approve the pilot", "status": "done"})
+        confirmation = "Morgan sent the notes."
+        task = self.store.submit(confirmation, {})
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.stage_commitment(task, turn, {"title": "Send the notes", "status": "done"},
+                                    source_excerpt=confirmation)
+        self.store.complete(task, "Recorded.", turn_id=turn)
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Start the pilot",
+                                 horizon="short", commitment_ids=[1, 2])
+        for item_id in (1, 2):
+            self.store.save_commitment({"owner": "Alex"}, item_id=item_id, expected_revision=1)
+        with self.app() as client:
+            home = client.get("/").text
+            self.assertIn("2 marked done · 1 unconfirmed", home)
+            self.assertIn('/commitments/1?from=today#revision-2', home)
+            self.assertIn('/commitments/2?from=today#revision-2', home)
+            self.assertIn("Marked done · Unconfirmed", home)
+            self.assertIn("Done · Source linked", home)
+            self.store.save_commitment({"status": "open"}, item_id=1, expected_revision=2)
+            updated = client.get("/").text
+            self.assertIn("1 open", updated)
+            self.assertNotIn("unconfirmed", updated.lower())
+            self.assertIn("Done · Source linked", updated)
+            self.assertIn("/commitments/1#revision-1", client.get("/memory/1").text)
 
     def test_invalid_or_stale_link_edits_never_replace_a_saved_goal(self):
         with self.app() as client:
