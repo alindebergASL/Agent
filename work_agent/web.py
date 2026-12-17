@@ -316,6 +316,10 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
     def index(request: Request):
         return render_index(request)
 
+    @app.get("/today/version")
+    def today_version():
+        return JSONResponse({"version": store.home_version(clock())}, headers={"Cache-Control": "no-store"})
+
     def render_responsibility(request, *, values=None, error=None, status_code=200):
         return templates.TemplateResponse(
             request=request,

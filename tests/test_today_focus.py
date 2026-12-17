@@ -17,13 +17,15 @@ class TodayFocusTests(unittest.TestCase):
     def home(self):
         return self.store.home(FIXED_NOW)
 
-    def test_oldest_open_deadline_keeps_three_other_dates_and_the_schedule(self):
+    def test_due_and_waiting_have_their_own_space_beside_three_future_dates_and_the_schedule(self):
         self.store.create_schedule("Write a brief.", 1, "15:25", now=FIXED_NOW)
         for title, due, status in (
             ("Overdue", "2026-12-14", "open"),
             ("Today", "2026-12-15", "open"),
             ("Tomorrow", "2026-12-16", "open"),
             ("Later", "2026-12-17", "open"),
+            ("Third", "2026-12-18", "open"),
+            ("Fourth", "2026-12-19", "open"),
             ("Finished", "2026-12-12", "done"),
             ("Partner response", "2026-12-13", "waiting"),
             ("Undated", "", "open"),
@@ -35,8 +37,9 @@ class TodayFocusTests(unittest.TestCase):
         self.assertEqual(view["focus_choices"], [])
         self.assertEqual(view["opened"][0]["title"], "Undated")
         self.assertEqual(view["waiting"][0]["title"], "Partner response")
+        self.assertEqual([item["title"] for item in view["due_today"]], ["Today"])
         self.assertEqual([e["item"]["title"] for e in view["upcoming"] if "item" in e],
-                         ["Partner response", "Today", "Tomorrow"])
+                         ["Tomorrow", "Later", "Third"])
         schedule, = [e for e in view["upcoming"] if "epoch" in e]
         self.assertEqual(schedule["day"], view["day"])
 
@@ -85,7 +88,7 @@ class TodayFocusTests(unittest.TestCase):
         self.assertIsNone(view["focus_item"])
         self.assertEqual(view["focus_choices"], [])
         self.assertIsNone(view["focus_day"])
-        self.assertEqual(view["upcoming"][0]["item"]["title"], "Agenda")
+        self.assertEqual(view["due_today"][0]["title"], "Agenda")
 
     def test_saved_brief_does_not_replace_the_earlier_deadline_or_its_source(self):
         task = self.store.submit("Track the agenda.", {"meeting.txt": b"Forum\nAlex owes the agenda. Due today."})

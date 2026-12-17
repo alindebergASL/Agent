@@ -1,6 +1,16 @@
 // Close the menu before following a link, including one to the current fragment.
 const menu = document.querySelector("details.menu");
 if (menu) {
+  const sections = [...document.querySelectorAll('.rail nav a[href^="#"]')];
+  function markCurrent() {
+    const target = sections.some(link => link.hash === location.hash) ? location.hash : "#today";
+    for (const link of sections) {
+      if (link.hash === target) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  window.addEventListener("hashchange", markCurrent);
+  window.addEventListener("pageshow", markCurrent);
   document.addEventListener("click", event => {
     if (menu.open && (!menu.contains(event.target) || event.target.closest("a"))) {
       menu.open = false;
@@ -38,6 +48,20 @@ for (const table of document.querySelectorAll(".artifact-markdown table")) {
       label.textContent = headers[cell.cellIndex];
       const value = document.createElement("span");
       value.append(...cell.childNodes);
+      // A padded touch link can strand its parentheses on separate lines.
+      // Group only a single parenthesized local source. Keep the text and
+      // original anchor intact, including punctuation in more complex prose.
+      for (const link of value.querySelectorAll(':scope > a[href^="/tasks/"][href*="/uploads/"]')) {
+        const before = link.previousSibling;
+        const after = link.nextSibling;
+        if (!/^#L\d+$/.test(link.hash) || !before?.data?.endsWith(" (") || !after?.data?.startsWith(")")) continue;
+        const source = document.createElement("span");
+        source.className = "cell-source";
+        const open = before.splitText(before.length - 1);
+        after.splitText(1);
+        value.insertBefore(source, open);
+        source.append(open, link, after);
+      }
       cell.append(label, value);
     }
   }

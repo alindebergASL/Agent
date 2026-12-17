@@ -10,7 +10,7 @@
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', path='commitment.css') }}">{% endblock %}
 {% block body %}
 {% if from_today %}
-<a class="back" href="{{ url_for('index') }}#briefing">← Back to Today</a>
+<a class="back" href="{{ url_for('index') }}#{{ today_anchor }}">← Back to Today</a>
 {% else %}
 <a class="back" href="{{ url_for('commitments') }}">← My commitments</a>
 {% endif %}
@@ -22,10 +22,10 @@
   {% if from_today %}
   <dl class="facts">
     <dt>Owner</dt><dd>{{ item.owner or 'Unassigned' }}</dd>
-    <dt>Due date</dt><dd>{{ due(due_day) if due_day else 'No date set' }}</dd>
+    <dt>Due date</dt><dd>{{ due(item.due_day) if item.due_day else 'No date set' }}</dd>
   </dl>
   {% if previous_due %}
-  <p class="change">Deadline {{ 'moved from' if due_day else 'cleared. Previously due' }} {{ due(previous_due) }}{% if due_day %} to {{ due(due_day) }}{% endif %}.</p>
+  <p class="change">Deadline {{ 'moved from' if item.due_day else 'cleared. Previously due' }} {{ due(previous_due) }}{% if item.due_day %} to {{ due(item.due_day) }}{% endif %}.</p>
   {% endif %}
   {% endif %}
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
@@ -51,7 +51,7 @@
   <article class="turn" id="revision-{{ row.revision }}">
     <h3>Revision {{ row.revision }} <span>· {{ 'Saved by Agent' if row.author == 'agent' else 'Manual edit' }}</span></h3>
     <p class="prose">{{ row.title }}</p>
-    <p>{{ status(row) }} · {{ row.owner or 'Unassigned' }}{% if row.due_date %} · Due <time datetime="{{ row.due_date }}">{{ row.due_date }}</time>{% endif %}</p>
+    <p>{{ status(row) }} · {{ 'Owner ' ~ row.owner if row.owner else 'Unassigned' }}{% if row.due_day %} · Due {{ due(row.due_day) }}{% endif %}</p>
     {% if row.source_task_id %}
     {% if from_today and row.author == 'agent' and row.evidence_text %}
     <blockquote>{{ row.evidence_text }}</blockquote>

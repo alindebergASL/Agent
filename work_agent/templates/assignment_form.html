@@ -1,5 +1,5 @@
 <section class="panel" id="compose">
-  <h2{% if not composing %} class="sr-only"{% endif %}>New assignment</h2>
+  <h2>New assignment</h2>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
   {% if not enabled %}<p class="notice">Set <code>OPENAI_API_KEY</code> and restart the app to submit assignments.</p>{% endif %}
   {% if prior_revision %}
@@ -24,7 +24,7 @@
       </button>
     </div>
     <details class="attachments"{% if error %} open{% endif %}>
-      <summary>Attach files<span id="file-count"></span></summary>
+      <summary>Attach files to new assignment<span id="file-count"></span></summary>
       <label class="sr-only" for="files">Supporting files</label>
       <input id="files" name="files" type="file" multiple aria-describedby="file-help">
       {% include "upload_help.html" %}

@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import date
+import re
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
@@ -23,26 +24,39 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             status_code=status,
         )
 
-    def from_today(request):
-        return request.query_params.get("from") == "today"
+    def today_params(request):
+        """Carry only a local briefing ID and link position, never a return URL."""
+        if request.query_params.get("from") != "today":
+            return {}
+        params = {"from": "today"}
+        brief = request.query_params.get("brief", "")
+        citation = request.query_params.get("citation", "")
+        if re.fullmatch(r"[0-9a-f]{32}", brief) and re.fullmatch(r"[1-9][0-9]{0,5}", citation):
+            params.update(brief=brief, citation=citation)
+        return params
 
     def detail_url(request, route, item_id):
-        url = request.url_for(route, item_id=item_id)
-        return url.include_query_params(**{"from": "today"}) if from_today(request) else url
+        return request.url_for(route, item_id=item_id).include_query_params(**today_params(request))
 
     def detail_page(request, item_id, *, draft=None, conflict_draft=None, error=None, status=200):
         history = store.commitment_history(item_id)
         if not history:
             raise HTTPException(404, "Commitment not found.")
         item = history[-1]
-        due_day = date.fromisoformat(item["due_date"]) if item["due_date"] else None
+        for row in history:
+            row["due_day"] = date.fromisoformat(row["due_date"]) if row["due_date"] else None
         previous_due = next((row["due_date"] for row in reversed(history)
                              if row["due_date"] != item["due_date"]), None)
+        params = today_params(request)
+        anchor = "briefing"
+        if "citation" in params:
+            anchor += f"-{params['brief']}-{params['citation']}"
         return templates.TemplateResponse(
             request=request, name="commitment.html",
             context={"item": item, "history": list(reversed(history)), "draft": item if draft is None else draft,
-                     "from_today": from_today(request), "edit_url": detail_url(request, "edit_commitment", item_id),
-                     "due_day": due_day, "previous_due": date.fromisoformat(previous_due) if previous_due else None,
+                     "from_today": bool(params), "today_anchor": anchor,
+                     "edit_url": detail_url(request, "edit_commitment", item_id),
+                     "previous_due": date.fromisoformat(previous_due) if previous_due else None,
                      "conflict_draft": conflict_draft, "error": error},
             status_code=status,
         )

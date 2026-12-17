@@ -154,18 +154,85 @@ class TodayTests(unittest.TestCase):
         self.assertEqual(self.store.run_history(task)["turns"][0]["response"], RETIREMENT_BRIEF)
         self.assertEqual(RETIREMENT_BRIEF.count("\u200b"), 5)
 
+    def test_browser_return_version_is_opaque_read_only_and_follows_today(self):
+        self.now = FIXED_NOW
+        brief = seed_briefing(self.store)
+        before = self.store.run_history(brief)
+
+        def version():
+            response = self.client.get("/today/version")
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(set(response.json()), {"version"})
+            value = response.json()["version"]
+            self.assertRegex(value, "^[a-f0-9]{64}$")
+            self.assertIn(f'data-version="{value}"', self.home())
+            return value
+
+        values = [version()]
+        self.assertEqual(version(), values[0])
+        self.store.save_commitment({"title": "Changed agenda"}, item_id=1, expected_revision=2)
+        values.append(version())
+        self.store.edit_guidance(item_id=1, expected_revision=2, text="Launch the revised pilot.",
+                                 horizon="short", commitment_ids=[2])
+        values.append(version())
+        question, turn = self.running("Forecast")
+        values.append(version())
+        self.store.wait_for_input(question, "When?", turn_id=turn)
+        values.append(version())
+        self.now = datetime(2026, 12, 16, 8, tzinfo=UTC)
+        values.append(version())
+        self.assertEqual(len(set(values)), len(values))
+        self.assertEqual(len(self.store.list_tasks()), 3)
+        self.assertEqual(self.store.run_history(brief), before)
+
+    def test_multiple_questions_and_waiting_items_never_displace_urgent_work(self):
+        self.now = FIXED_NOW
+        for name in ("North", "South"):
+            question, turn = self.running(name)
+            self.store.wait_for_input(question, "What freight?", turn_id=turn)
+        for day in (10, 11, 12):
+            self.store.save_commitment(dict(title=f"Partner {day}", owner="Pat", status="waiting",
+                                            due_date=f"2026-12-{day}"))
+        for day in (15, 14):
+            for label in ("Budget", "Pilot", "Agenda"):
+                self.store.save_commitment(dict(title=f"{label} {day}", due_date=f"2026-12-{day}"))
+        self.store.save_commitment(dict(title="Finished", due_date="2026-12-15", status="done"))
+        before = self.store.commitments_snapshot()
+        page = self.home()
+        lead = page.split('id="briefing"', 1)[1].split('id="compose"', 1)[0]
+        self.assertEqual(lead.count("data-reply-task="), 2)
+        self.assertIn("2 questions need your input", lead)
+        self.assertNotIn("Partner", lead)
+        self.assertNotIn("Finished", lead)
+        self.assertNotIn("data-focus-item=", lead)
+        current, late = lead.split('data-deadlines="today"')[1].split('data-deadlines="overdue"')
+        for section, day, label in ((current, 15, "due today"), (late, 14, "overdue")):
+            self.assertIn(f"1 more {label}", section)
+            self.assertEqual(section.count('class="due-link"'), 3)
+            for title in ("Budget", "Pilot", "Agenda"):
+                self.assertIn(f"{title} {day}", section)
+        self.assertEqual(self.store.commitments_snapshot(), before)
+
     def test_deadline_and_its_history_remain_actionable_beside_a_saved_brief(self):
         self.now = FIXED_NOW
         task = seed_briefing(self.store)
         history = self.store.run_history(task)
         page = self.home()
-        card, rest = page.split('id="briefing"', 1)[1].split('<details class="saved-brief">')
+        card, rest = page.split('id="briefing"', 1)[1].split('<details class="saved-brief"')
+        self.assertIn(f'data-brief-id="{task}">', rest)
         self.assertIn("Prepare the forum agenda", card)
         self.assertIn("Alex", card)
         self.assertIn("Due today", card)
         self.assertIn("December 22", card)
         self.assertIn("December 15", card)
-        self.assertIn("Read full briefing", rest)
+        self.assertIn("Read briefing", rest)
+        self.assertIn(f'{task}">Open saved assignment', rest)
+        self.assertNotIn("Last morning brief", rest)
+        assignments = page.split('id="history"', 1)[1]
+        self.assertIn("Morning brief 2", assignments)
+        self.assertIn("Morning brief 1", assignments)
+        self.assertIn("No commitment changes", assignments)
+        self.assertIn("Approve the pilot plan · Marked done · Unconfirmed", assignments)
         self.assertIn("Marked done · Unconfirmed", rest)
         self.assertIn("Waiting on Morgan", rest)
         urls = Links(card).hrefs
@@ -179,8 +246,10 @@ class TodayTests(unittest.TestCase):
         question, turn = self.running("Prepare a forecast.")
         self.store.wait_for_input(question, "Which quarter?", turn_id=turn)
         waiting = self.home()
-        self.assertLess(waiting.index("Which quarter?"), waiting.index("Read full briefing"))
+        self.assertLess(waiting.index("Which quarter?"), waiting.index("Read briefing"))
         self.assertNotIn("data-focus-item=", waiting)
+        self.assertIn("Reply or attach files", waiting)
+        self.assertIn('Moved from <time datetime="2026-12-22">December 22', waiting)
         self.assertIn("/commitments/1?from=today", waiting)
 
     def test_long_source_shows_actual_quote_and_manual_change_labels_earlier_evidence(self):
@@ -286,7 +355,7 @@ class TodayTests(unittest.TestCase):
         for _ in range(2):
             page = self.home()
             self.assertNotIn("Birch", page.split('id="briefing"', 1)[1].split("</section>", 1)[0])
-            self.assertIn("Update briefing", page)
+            self.assertIn("Refresh briefing", page)
             self.assertIn("Last morning brief", page)
         self.assertEqual(history, self.store.run_history(task))
         self.assertEqual(len(self.store.list_tasks()), 1)

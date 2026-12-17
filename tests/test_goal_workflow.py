@@ -181,7 +181,15 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertEqual(link["completion_basis"], {"kind": "manual_status_only", "revision": 2})
             self.assertEqual(link["item_url"], "/commitments/2#revision-2")
             self.assertTrue(second.endswith(outputs["read"]["window"]["previous_brief_task_id"]))
-            self.assertIn(f'{second}">Last morning brief</a>', client.get("/").text)
+            home = client.get("/").text
+            self.assertIn(f'{second}">Open saved assignment', home)
+            lead, changes = home.split('<div class="brief-changes"', 1)
+            self.assertIn("Prepare forum agenda", lead)
+            visible = changes.split("Read briefing", 1)[0]
+            self.assertIn("Approve pilot plan", visible)
+            self.assertIn("Marked done · Unconfirmed", visible)
+            self.assertIn("/commitments/2?from=today#revision-2", visible)
+            self.assertNotIn("Send feedback", visible)
 
     def test_links_follow_current_revisions_but_history_stays_pinned(self):
         with self.app() as client:
@@ -218,9 +226,16 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertEqual(client.post("/commitments/1/complete", data={"expected_revision": 1}).status_code, 200)
         with self.app() as client:
             home = client.get("/").text
-            self.assertIn("Marked done · Unconfirmed", home)
+            short_term = home.split('id="goals"', 1)[1].split("</article>", 1)[0]
+            self.assertIn("Short term · Active goal", short_term)
+            self.assertIn(">Launch pilot</a>", short_term)
+            self.assertNotIn("<details", short_term)
+            step = short_term.split('class="goal-link"', 1)[1].split("</a>", 1)[0]
+            self.assertIn("Approve the trial", step)
+            self.assertIn("Marked done · Unconfirmed", step)
             self.assertNotIn("All linked steps done", home)
-            self.assertIn("/commitments/1?from=today#revision-2", home)
+            self.assertIn("/commitments/1?from=today#revision-2", step)
+            self.assertNotIn("View status change", short_term)
             self.assertIn("/memory/1#linked-steps", home)
             self.assertIn("/memory/3#linked-steps", home)
             self.assertNotIn("/memory/2#linked-steps", home)
@@ -267,14 +282,42 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertIn("2 marked done · 1 unconfirmed", home)
             self.assertIn('/commitments/1?from=today#revision-2', home)
             self.assertIn('/commitments/2?from=today#revision-2', home)
-            self.assertIn("Marked done · Unconfirmed", home)
-            self.assertIn("Done · Source linked", home)
+            manual, sourced = home.split('class="goal-link"')[1:]
+            self.assertIn("Approve the pilot", manual)
+            self.assertIn("Marked done · Unconfirmed", manual)
+            self.assertIn("Send the notes", sourced)
+            self.assertIn("Done · Source linked", sourced)
+            for i, step in enumerate((manual, sourced), 1):
+                self.assertIn(f'class="goal-status-link" href="http://testserver/commitments/{i}?from=today#revision-1"', step)
+                original = client.get(f"/commitments/{i}?from=today").text.split('id="revision-1"', 1)[1]
+                self.assertIn("Manual edit" if i == 1 else confirmation, original)
             self.store.save_commitment({"status": "open"}, item_id=1, expected_revision=2)
             updated = client.get("/").text
             self.assertIn("1 open", updated)
             self.assertNotIn("unconfirmed", updated.lower())
+            self.assertNotIn("/commitments/1?from=today#revision-1", updated)
             self.assertIn("Done · Source linked", updated)
             self.assertIn("/commitments/1#revision-1", client.get("/memory/1").text)
+
+    def test_mixed_goal_keeps_unconfirmed_step_visible_even_when_linked_last(self):
+        self.store.initialize()
+        self.store.save_commitment({"title": "Ask for feedback", "status": "waiting", "owner": "Morgan"})
+        self.store.save_commitment({"title": "Write checklist", "status": "open"})
+        self.store.save_commitment({"title": "Approve <plan>", "status": "open"})
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Launch the pilot",
+                                 horizon="short", commitment_ids=[1, 2, 3])
+        with self.app() as client:
+            self.assertEqual(client.post("/commitments/3/complete", data={"expected_revision": 1}).status_code, 200)
+            goal = client.get("/").text.split('id="goals"', 1)[1].split("</article>", 1)[0]
+            visible, more = goal.split("<details>", 1)
+            self.assertIn("1 open · 1 waiting · 1 marked done · 1 unconfirmed", " ".join(visible.split()))
+            self.assertIn("Approve &lt;plan&gt;", visible)
+            self.assertIn("Marked done · Unconfirmed", visible)
+            self.assertIn("/commitments/3?from=today#revision-2", visible)
+            self.assertIn("Write checklist", visible)
+            self.assertIn("1 more step</summary>", more)
+            self.assertIn("Waiting on Morgan", more)
+            self.assertNotIn("Link a commitment", goal)
 
     def test_invalid_or_stale_link_edits_never_replace_a_saved_goal(self):
         with self.app() as client:

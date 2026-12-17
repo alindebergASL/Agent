@@ -57,6 +57,33 @@ class TodayDetailTests(unittest.TestCase):
         result = self.client.post(page.url, data={**self.fields, "expected_revision": 1})
         self.assertEqual(str(result.url), "http://testserver/commitments/1")
 
+    def test_citation_carries_link_position_through_errors_and_edits(self):
+        brief = "3b" * 16
+        url = f"{self.path}&brief={brief}&citation=4"
+        response = self.client.get(url + "#revision-1")
+        back = f'href="http://testserver/#briefing-{brief}-4"'
+        self.assertIn(back, response.text)
+        self.assertIn('<details class="edit">', response.text)
+        self.assertIn(f'action="http://testserver{self.path}&amp;brief={brief}&amp;citation=4"', response.text)
+        data = {**self.fields, "expected_revision": 1, "owner": "Morgan"}
+        invalid = self.client.post(url, data={**data, "title": ""})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn(back, invalid.text)
+        saved = self.client.post(url, data=data)
+        self.assertEqual(saved.history[0].status_code, 303)
+        self.assertEqual(saved.url, response.url)
+        self.assertIn(back, saved.text)
+        history = saved.text.split('id="commitment-history"', 1)[1]
+        self.assertIn("Owner Morgan", history)
+        self.assertIn("Owner Alex", history)
+        self.assertIn('<time datetime="2026-12-22">December 22, 2026</time>', history)
+        for query in (f"brief={brief}&citation=0", "brief=bad&citation=1",
+                      f"brief={brief}&citation=//other.example", f"brief={brief}&citation=1234567"):
+            with self.subTest(query=query):
+                page = self.client.get(f"{self.path}&{query}").text
+                self.assertIn('href="http://testserver/#briefing">← Back to Today', page)
+                self.assertIn('action="http://testserver/commitments/1?from=today"', page)
+
     def test_marked_done_keeps_original_promise_and_history_without_naming_an_editor(self):
         task = self.store.submit("Track this.", {"notes.txt": b"Notes\nAlex will approve the pilot."})
         self.assertEqual(self.store.claim(), task)

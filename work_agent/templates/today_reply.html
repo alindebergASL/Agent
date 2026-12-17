@@ -1,0 +1,32 @@
+{% set subject = task.request|truncate(92, true, '…', 0) %}
+{% set question = task.response|truncate(180, true, '…', 0) %}
+{% set file_help_id = 'reply-help-' ~ task.id %}
+<div class="reply-card {{ 'compact-reply' if compact_reply else 'focus' }}" data-reply-task="{{ task.id }}">
+  {% if not compact_reply %}<div class="eyebrow">Waiting for your input</div>{% endif %}
+  <h2 class="reply-subject" id="reply-subject-{{ task.id }}">{{ subject }}</h2>
+  <p class="reply-question">{{ question }}</p>
+  <div class="reply-actions">
+    <details class="today-reply" id="reply-{{ task.id }}">
+      <summary aria-describedby="reply-subject-{{ task.id }}">Reply or attach files</summary>
+      <form action="{{ url_for('answer', task_id=task.id) }}" method="post" enctype="multipart/form-data"
+            autocomplete="off" aria-labelledby="reply-subject-{{ task.id }}">
+        <input type="hidden" name="turn_id" value="{{ task.waiting_turn_id }}">
+        <p class="help">Replying to <strong>{{ subject }}</strong>
+          <br>Started {{ task.started.strftime('%b %-d, %Y · %-I:%M:%S %p %Z') }}{% if task.first_file %} · {{ task.first_file }}{% endif %}
+        </p>
+        {% if question != task.response %}<p>{{ task.response }}</p>{% endif %}
+        {% if not enabled %}<p class="notice">Configure a model to continue this assignment.</p>{% endif %}
+        <label for="reply-files-{{ task.id }}">Attach files to this reply</label>
+        <input id="reply-files-{{ task.id }}" name="files" type="file" multiple aria-describedby="{{ file_help_id }}">
+        <ul class="reply-selection" aria-live="polite"></ul>
+        <button class="reply-clear" type="button" hidden>Clear files</button>
+        {% include "upload_help.html" %}
+        <label for="reply-text-{{ task.id }}">Your answer <span>(optional with files)</span></label>
+        <textarea id="reply-text-{{ task.id }}" name="request" rows="2" maxlength="8000"></textarea>
+        <button type="submit"{% if not enabled %} disabled{% endif %}>Send answer</button>
+        <noscript><button type="reset">Reset reply</button></noscript>
+      </form>
+    </details>
+    <a href="{{ url_for('assignment', task_id=task.id) }}">View request</a>
+  </div>
+</div>

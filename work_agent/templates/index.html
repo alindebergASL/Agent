@@ -19,7 +19,7 @@
 {% endmacro %}
 {% macro review_button() %}
 <form action="{{ url_for('morning_brief') }}" method="post">
-  <button type="submit"{% if not enabled %} disabled{% endif %}>{{ 'Update briefing' if brief else 'Run morning brief' }} <span aria-hidden="true">↗</span></button>
+  <button type="submit"{% if not enabled %} disabled{% endif %}>{{ 'Refresh briefing' if brief else 'Run morning brief' }}</button>
 </form>
 {% endmacro %}
 
@@ -50,7 +50,10 @@
 {% block title %}Today · Work Agent{% endblock %}
 {% block head %}
   <script src="{{ url_for('static', path='reading.js') }}" defer></script>
+  <script src="{{ url_for('static', path='today-reading.js') }}" defer></script>
+  {% if questions %}<script src="{{ url_for('static', path='today-reply.js') }}" defer></script>{% endif %}
   <link rel="stylesheet" href="{{ url_for('static', path='today.css') }}">
+  {% if questions %}<link rel="stylesheet" href="{{ url_for('static', path='today-reply.css') }}">{% endif %}
 {% endblock %}
 {% block header %}
 <header class="rail">
@@ -60,7 +63,7 @@
   <div class="mobile-nav">
     <nav aria-label="Quick access">
       {{ destination('#today', 'Today', 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5m11-11L19 5M7 12a5 5 0 1 1 10 0a5 5 0 1 1-10 0') }}
-      {{ destination(url_for('commitments'), 'Tasks', 'M2 6l2.5 2.5L9 4m3 3h10M2 16l2.5 2.5L9 14m3 3h10') }}
+      {{ destination(url_for('commitments'), 'Commitments', 'M2 6l2.5 2.5L9 4m3 3h10M2 16l2.5 2.5L9 14m3 3h10') }}
       {{ destination('#recent', 'Files', 'M2 5h8l2 2h10v13H2zM2 10h20') }}
     </nav>
     <details class="menu">
@@ -76,12 +79,11 @@
   <time class="eyebrow" datetime="{{ day }}">{{ day.strftime('%A, %B') }} {{ day.day }}</time>
   <h1>Good {{ greeting }}{% if display_name %}, {{ display_name }}{% endif %}.</h1>
   <p>
-    {% if questions %}{{ questions|length }} assignment{{ 's need' if questions|length != 1 else ' needs' }} your input.
-    {% elif watch_attention %}{{ watch_attention|length }} watch update{{ 's' if watch_attention|length != 1 }} to review.
-    {% elif opened %}{{ opened|length }} open commitment{{ 's' if opened|length != 1 }}.{% if waiting %} {{ waiting|length }} waiting.{% endif %}
-    {% elif active %}Agent is tracking your work.
-    {% elif waiting %}You’re waiting on {{ waiting|length }} commitment{{ 's' if waiting|length != 1 }}.
-    {% else %}No outstanding questions.{% endif %}
+    {% if questions %}{{ questions|length }} assignment{{ 's need' if questions|length != 1 else ' needs' }} your input.{% endif %}
+    {% if opened %}{{ opened|length }} open commitment{{ 's' if opened|length != 1 }}.{% endif %}
+    {% if waiting %}{{ waiting|length }} waiting.{% endif %}
+    {% if watch_attention %}{{ watch_attention|length }} watch update{{ 's' if watch_attention|length != 1 }} to review.{% endif %}
+    {% if not (questions or opened or waiting or watch_attention) %}{{ 'Agent is tracking your work.' if active else 'No outstanding questions.' }}{% endif %}
   </p>
 </header>
 <div class="workspace">
@@ -114,7 +116,7 @@
           <span>
           {% if entry.item %}
             <strong>{{ entry.item.title }}</strong>
-            <small>{% if entry.day < day %}Overdue · {% elif entry.day == day %}Due today · {% endif %}{{ entry.item.owner or 'Unassigned' }} · {{ entry.item.status|capitalize }}</small>
+            <small>{{ entry.item.owner or 'Unassigned' }} · {{ entry.item.status|capitalize }}</small>
           {% else %}
             <strong>Weekly responsibility</strong>
             <small><time data-next-run-at="{{ entry.epoch }}" datetime="{{ entry.at.isoformat() }}">{{ entry.at.strftime('%A at %-I:%M %p %Z') }}</time></small>
@@ -143,7 +145,9 @@
         {% for item in waiting[:3] %}
         <a class="row" href="{{ item_url(item) }}">
           <span class="avatar">{{ item.owner[:1]|upper or '·' }}</span>
-          <span><strong>{{ item.owner or 'Unassigned' }}</strong><small>{{ item.title }}</small></span>
+          <span><strong>{{ item.owner or 'Unassigned' }}</strong><small>{{ item.title }}</small>
+            {% if item.due_date %}<small>{{ 'Overdue' if item.due_date < day.isoformat() else 'Due' }} · <time datetime="{{ item.due_date }}">{{ item.due_date }}</time></small>{% endif %}
+          </span>
         </a>
         {% endfor %}
       </section>
@@ -166,11 +170,15 @@
       {% for task in tasks %}
       <li><div>
         <a class="history-link" href="{{ url_for('assignment', task_id=task.id) }}">
-          {{ task.request|truncate(100) }}
-          <small>{% if task.brief_number %}Morning brief {{ task.brief_number }} · {% endif %}
-            <time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
-            {% if task.first_file %} · {{ task.first_file }}{% endif %}
-          </small>
+          {% if task.brief_number %}
+            <strong>Morning brief {{ task.brief_number }}</strong> · <time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
+            {% if task.brief_summary %}<small>{{ task.brief_summary }}</small>{% endif %}
+          {% else %}
+            {{ task.request|truncate(100) }}
+            <small><time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
+              {% if task.first_file %} · {{ task.first_file }}{% endif %}
+            </small>
+          {% endif %}
         </a>
         {% if task.deliveries %}{{ file_status(task.id, task.deliveries) }}{% endif %}</div>
         {{ state(task) }}

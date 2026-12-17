@@ -742,11 +742,17 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             connection.execute("BEGIN")
             return self._task_list(connection)
 
+    def home_version(self, now: datetime) -> str:
+        with self._connection() as db:
+            db.execute("BEGIN")
+            return today.version(db, now)
+
     def home(self, now: datetime) -> dict:
         with self._connection() as db:
             db.execute("BEGIN")
             tasks = self._task_list(db)
             view = today.snapshot(db, tasks, now)
+            view["version"] = today.version(db, now)
         visible = ([view["focus_item"]] if view["focus_item"] else []) + view["undated"]
         sourced = [item for item in visible if item["author"] == "agent" and item["source_task_id"]]
         if sourced:

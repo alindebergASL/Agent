@@ -1,6 +1,20 @@
-{% macro completion(link) -%}
-  {{ 'Done · Source linked' if link.completion_basis.kind == 'source_update' else 'Marked done · Unconfirmed' }}
-{%- endmacro %}
+{% macro step(link) %}
+  <a class="goal-link" href="{{ item_url(link) }}#revision-{{ link.revision }}">{{ link.title|truncate(125) }}
+    <small>
+      {% if link.status == 'done' %}
+        {{ 'Done · Source linked' if link.completion_basis.kind == 'source_update' else 'Marked done · Unconfirmed' }}
+      {% else %}
+        {% if link.status == 'waiting' %}Waiting on {{ link.owner or 'someone else' }}
+        {% else %}Open · {{ link.owner or 'Unassigned' }}{% endif %}
+        {% if link.due_date %} · Due {{ link.due_date }}{% endif %}
+      {% endif %}
+    </small>
+  </a>
+  {% if link.status == 'done' and link.completion_basis.revision != link.revision %}
+    <a class="goal-status-link" href="{{ item_url(link) }}#revision-{{ link.completion_basis.revision }}"
+       aria-label="View status change for {{ link.title }}">View status change · Revision {{ link.completion_basis.revision }}</a>
+  {% endif %}
+{% endmacro %}
 
 {% macro summary(goal) %}
   <article>
@@ -11,27 +25,22 @@
       {% set opened = goal.links|selectattr('status', 'equalto', 'open')|list %}
       {% set waiting = goal.links|selectattr('status', 'equalto', 'waiting')|list %}
       {% set done = goal.links|selectattr('status', 'equalto', 'done')|list %}
-      {% set manual = done|selectattr('completion_basis.kind', 'equalto', 'manual_status_only')|list|length %}
-      {% set single = goal.links|length == 1 %}
-      <details{% if single and not done %} open{% endif %}>
-        <summary>
-          {% if single and done %}{{ completion(done[0]) }}
-          {% elif goal.coverage == 'all_done' %}{{ done|length }} marked done{% if manual %} · {{ manual }} unconfirmed{% endif %}
-          {% elif goal.coverage == 'waiting' and waiting|length == 1 %}Waiting on {{ waiting[0].owner or 'someone else' }}
-          {% elif goal.coverage == 'waiting' %}{{ waiting|length }} waiting
-          {% else %}{{ opened|length }} open{% if waiting %} · {{ waiting|length }} waiting{% endif %}{% endif %}
-          {% if manual and goal.coverage != 'all_done' %} · {{ manual }} unconfirmed{% endif %}
-        </summary>
-        {% for link in goal.links %}
-          <a class="goal-link" href="{{ item_url(link) }}#revision-{{ link.revision }}">{{ link.title|truncate(125) }}
-            {% if link.status == 'done' %}
-              {% if not single %}<small>{{ completion(link) }}</small>{% endif %}
-            {% elif not single or link.due_date or (link.owner and link.status == 'open') %}
-            <small>{% if not single %}{{ link.status|capitalize }} · {% endif %}{{ link.owner or 'Unassigned' }}{% if link.due_date %} · Due {{ link.due_date }}{% endif %}</small>
-            {% endif %}
-          </a>
-        {% endfor %}
-      </details>
+      {% set manual = done|selectattr('completion_basis.kind', 'equalto', 'manual_status_only')|list %}
+      {% set sourced = done|selectattr('completion_basis.kind', 'equalto', 'source_update')|list %}
+      {% set steps = manual + opened + waiting + sourced %}
+      {% if steps|length > 1 %}
+        <p>Steps · {% if opened %}{{ opened|length }} open{% endif %}
+          {% if waiting %}{{ ' · ' if opened }}{{ waiting|length }} waiting{% endif %}
+          {% if done %}{{ ' · ' if opened or waiting }}{{ done|length }} marked done{% if manual %} · {{ manual|length }} unconfirmed{% endif %}{% endif %}
+        </p>
+      {% endif %}
+      {% for link in steps[:2] %}{{ step(link) }}{% endfor %}
+      {% if steps|length > 2 %}
+        <details>
+          <summary>{{ steps|length - 2 }} more step{{ 's' if steps|length != 3 }}</summary>
+          {% for link in steps[2:] %}{{ step(link) }}{% endfor %}
+        </details>
+      {% endif %}
     {% endif %}
     {% if goal.coverage in ('unlinked', 'all_done') %}
       <p class="goal-actions">
@@ -51,7 +60,7 @@
       {% set group = goals|selectattr('horizon', 'equalto', key)|list %}
       {% if group %}
       <div>
-        <div class="eyebrow">{{ key|capitalize }} term</div>
+        <div class="eyebrow">{{ key|capitalize }} term · Active goal{{ 's' if group|length > 1 }}</div>
         {% for goal in group[:2] %}{{ summary(goal) }}{% endfor %}
         {% if group|length > 2 %}
         <details class="more-goals">
