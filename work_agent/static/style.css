@@ -107,6 +107,9 @@ li + li { margin-top: .2rem; }
   .artifact-markdown .labelled td a { min-width: 2.75rem; min-height: 2.75rem; padding: .65rem .2rem; }
 }
 @media (any-pointer: coarse) {
+  /* Set only the enclosing punctuation to zero size on touch screens. */
+  .artifact-markdown td .cell-source { display: block; font-size: 0; }
+  .artifact-markdown td .cell-source a { font-size: .94rem; }
   .artifact-markdown td a {
     min-width: 2.75rem; min-height: 2.75rem; max-width: 100%; padding: .65rem .2rem;
     margin-block: .125rem; vertical-align: middle;

@@ -21,34 +21,55 @@ Open `http://127.0.0.1:8000`. The app uses `gpt-6.2-sol` by default. To use Terr
 
 The home page reads the saved workspace. Opening it never requests a model review or marks changes as seen. Set `WORK_AGENT_DISPLAY_NAME` before starting Compose to personalize the greeting. The name is optional and only affects the page. Dates and greetings use Pacific time.
 
-**Morning briefing** shows questions that need your answer ahead of the saved brief. A question waiting for a connected source stays in **Ongoing work** while its watch is active. Before the first brief, the page can show the most recently updated open commitment and its original evidence. When a previous brief expires, Today invites you to refresh it.
+Today puts a direct question first. Choose **Reply or attach files** on that question to answer the same assignment. When several questions are open, expand the count to reach the others. Check the request and selected filenames, then choose **Send answer**. A file alone is enough. Selecting or clearing a file leaves it local. A form for an old turn cannot answer a newer question. An active evidence watch keeps its assignment under **Ongoing work**.
 
-Choose **Run morning brief** to ask Agent what changed and what should come first. Return to Today for the saved result. A new Pacific day, a commitment edit, or a change to the personal guidance available to that brief removes the old recommendation from the lead. The original remains accessible through **Last morning brief**. This action uses the existing on-demand review and leaves the weekly schedule alone.
+Open deadlines due today and overdue work stay visible beside questions. Each group shows two rows with a count to expand the rest. **Coming up** previews three future open commitments and the next weekly run. **Waiting on** has its own list. When there are no questions, **Your priority** shows the opening of the current morning brief above the calendar. An undated decision can come first even when another commitment has the next deadline. Without a current brief, the earliest open deadline or the only undated commitment leads. Ties stay together for you or the briefing to prioritize.
 
-**Recent files** links to the displayed revisions of up to four published files. **Coming up** shows up to three dated commitments and the next active weekly run. **My commitments** and **Assignments** retain the full lists. Each assignment shows its Pacific start time, its first uploaded filename when available, and a sequence number for morning briefs.
+**Open commitment** shows the owner, deadline changes, revision history and available evidence. Opening a commitment citation from Today or a saved assignment highlights the cited revision with editing collapsed. Use **Back to Today** or **Back to assignment** to return to the exact citation. Use **Edit commitment** to change it. An earlier citation can describe a promise even after a manual edit. **Marked done · Unconfirmed** means a saved status change alone cannot establish approval or delivery. An active goal still names the step and links to the record.
 
-To check the page in one sitting, use the [handoff example](examples/commitments/README.md). Open Today before running the first brief, follow the approval citation, then run the brief from Today. Mark the approval done in My commitments and return to Today. The old recommendation should disappear. Run an updated brief, reopen its citations and confirm that the other project's roster is still waiting. Check both wide and phone layouts.
+Choose **Run morning brief** for a recommendation. **What changed** shows up to three changed commitments from the saved review, with links to their revisions. The shared review window advances only when a review is published. The priority preview and its links come from the same saved answer. **Read briefing** expands the full text. Browser Back returns to the citation you followed when the briefing is still current. **Open saved assignment** opens its history. **Refresh briefing** asks for another review. A new Pacific day, an edited commitment or changed guidance can invalidate the current briefing. Earlier briefs remain in **Assignments** with a number, local time and a summary when the saved read is available.
+
+**New assignment** has its own attachments. **Recent files** links to up to four published file revisions. Use **Commitments** and **Assignments** for the full lists. On phones, the bottom bar has Today, Commitments, Files and Menu.
 
 ### Replay a saved briefing in a browser
 
-This fixture reproduces a saved brief with five invisible URL prefixes and a separate six-column answer with the original CSVs. It uses a temporary database and a fixed Pacific date. It makes no model calls. From a clean checkout, use a free loopback port and an isolated Compose project. If the project already has a built image, omit the build.
+Use a clean checkout, an isolated Compose project and free loopback ports. The two fixtures use temporary databases, fixed Pacific dates and no external model. Reuse the same image throughout. Skip the build if you already built this exact checkout in this project.
 
 ```bash
 trial=(docker compose -p "agent-brief-check-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
 "${trial[@]}" build app
-"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= app python -m unittest tests.test_today tests.test_artifact_preview -v
-"${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= -p 127.0.0.1:8055:8000 app python -m tests.briefing_fixture
+offline=("${trial[@]}" run --rm --no-deps -e OPENAI_API_KEY= -e WORK_AGENT_MCP_CONFIG=)
+"${offline[@]}" app python -m unittest tests.test_today tests.test_today_focus tests.test_today_changes tests.test_today_detail tests.test_today_reply tests.test_goal_workflow tests.test_morning_brief_workflow tests.test_input_web tests.test_input_storage tests.test_artifact_preview -v
+"${offline[@]}" app python -m unittest discover -s tests -v
+"${offline[@]}" -p 127.0.0.1:8055:8000 app python -m tests.briefing_fixture
 ```
 
-Open [Today](http://127.0.0.1:8055/) in Chromium at 390, 1024 and 1440 pixels wide. On narrower screens, open **Menu** for each of **Today**, **Recent files** and **Assignments**. Confirm it closes after each selection, even when selecting Today twice. Check that the briefing scrolls with the page, every line is visible and the two history links are distinguishable. On both Today and **Last morning brief**, follow all five links. In order they open commitment 1 revision 2, commitment 2 revision 2, memory 1 revision 2, commitment 3 revision 1 and memory 2 revision 1. Change a priority in Memory. Today should now offer **Update briefing** without promoting a stale recommendation. Model actions are disabled in this fixture. Stop it with Ctrl+C.
-
-In **Assignments** open **Calculate outstanding quantities**. At all three widths check that `000731`, `731` and `A-19` remain intact and the headings are readable. Follow the link to warehouse.csv line 5 and check for `000731,8`. From the assignment, **← Assignments** should bring the history heading into view. This fixture replays saved text, so use the separate live calculation check to verify tool behavior.
-
-While the fixture is running, you can automate the layout and return-link checks from a second terminal on the browser host with Python Playwright and Chromium installed. Match the port to the fixture. The phone and tablet runs check for 11 separate, non-overlapping touch targets at least 44 CSS pixels wide and tall. The script taps each citation and checks that the original line opens.
+From a second terminal on the browser host, use Python Playwright with Chromium. Match the fixture port. Run the edit check last because it intentionally makes the fixture stale.
 
 ```bash
-python tests/check_briefing_layout.py --port 8055
+python tests/check_briefing_layout.py --port 8055 --screenshots /tmp/agent-today-layout
+python tests/check_briefing_layout.py --port 8055 --cached --check-stale --screenshots /tmp/agent-today-cache
 ```
+
+Inspect the first viewport, commitment and expanded briefing at 390, 1024, 1194 and 1440 pixels. Check the recommendation above the December 22 to December 15 deadline change, pilot step, outstanding feedback and all five saved citations. The browser check also follows the opening recommendation and commitment links from the saved assignment. Check the highlighted revision, folded editor and return to the specific citation. The historic answer reproduces a citation bug and predates the approval attribution fix. Evaluate the wording on a fresh live brief.
+
+The test opens the briefing once. Browser Back must restore the expanded answer and focus on each visited link. The second run requires real back/forward cache hits at each width. Report missing cache coverage separately. After another tab edits the commitment, Back must show the new title and offer a refresh. The table check preserves `000731`, `731` and `A-19`. On touch layouts it follows all 11 links, checks separate 44-pixel targets and reopens warehouse.csv line 5 at `000731,8`.
+
+Stop the first fixture with Ctrl+C. In the same Compose shell, run the separate busy-day fixture.
+
+```bash
+"${offline[@]}" -p 127.0.0.1:8056:8000 app python -m tests.today_busy_fixture
+```
+
+From the browser host, run this once per fresh fixture.
+
+```bash
+python tests/check_today_busy.py --port 8056 --screenshots /tmp/agent-today-busy
+```
+
+Check 320, 1194, 1440 and 390 pixels. With three older waiting items and two direct questions, the agenda and reply action should both fit above the navigation. Select and clear a file without submitting. At 390 pixels the script sends one file-only reply to North, the older assignment. North should save $1,060.00 on its second turn. South must stay unchanged and there should still be exactly two assignments. Stop the fixture with Ctrl+C.
+
+For a same-day live check, use a separate empty workspace and the [handoff example](examples/commitments/README.md). Run a morning brief, mark the approval done manually, then refresh once. Confirm that the collapsed view names the step, leaves approval unconfirmed and links to the exact revision. Check that the other project’s roster is still waiting. Reopen the saved brief and goal after recreating the trial container on the same image and volume.
 
 ## Read from connected systems
 

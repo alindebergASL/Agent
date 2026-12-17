@@ -1,10 +1,13 @@
 """Replay saved briefing and table failures on a disposable workspace, without model calls."""
 
 from datetime import UTC, datetime
+import json
 import os
 from pathlib import Path
 import tempfile
 
+from tests.quote_fixture import call
+from work_agent.commitment_tools import CommitmentTools
 from work_agent.storage import Store
 
 
@@ -55,21 +58,28 @@ def seed_table(store):
 
 def seed_briefing(store):
     """Supply the actual saved Markdown and synthetic revision targets to the real views."""
-    store.save_commitment({"title": "Prepare the forum agenda", "owner": "Alex"})
+    store.save_commitment({"title": "Prepare the forum agenda", "owner": "Alex", "due_date": "2026-12-22"})
     store.save_commitment({"title": "Approve the pilot plan", "owner": "Alex"})
     store.save_commitment({"title": "Partner feedback", "owner": "Morgan", "status": "waiting"})
     store.save_commitment({"due_date": "2026-12-15"}, item_id=1, expected_revision=1)
     store.save_commitment({"status": "done"}, item_id=2, expected_revision=1)
     store.edit_guidance(item_id=None, expected_revision=None, text="Launch a pilot.")
-    store.edit_guidance(item_id=1, expected_revision=1, text="Launch the pilot.")
-    store.edit_guidance(item_id=None, expected_revision=None, text="Publish a field guide.")
+    store.edit_guidance(item_id=1, expected_revision=1, text="Launch the pilot.",
+                        horizon="short", commitment_ids=[2])
+    store.edit_guidance(item_id=None, expected_revision=None, text="Publish a field guide.",
+                        horizon="medium", commitment_ids=[3])
+    with store._connection() as db:
+        db.execute("UPDATE commitment_revisions SET updated_at='2026-12-15T19:10:00.000Z'")
     for answer in ("Prepare the agenda.", RETIREMENT_BRIEF):
         task = store.start_commitment_review("morning")
         if store.claim() != task:
             raise RuntimeError("Expected an empty queue for the briefing fixture.")
         run = store.get_run(task)
         store.record_step(task, {"type": "guidance_context", "items": run["guidance"]["items"]})
-        store.record_commitment_review_read(task, run["turn_id"], store.commitments_snapshot()["cursor"])
+        page = CommitmentTools(store, task, run["turn_id"], "2026-12-15", morning_brief=True).page(0, [])
+        store.record_step(task, {"type": "response", "response": {
+            "output": [call("read", "read_commitments", offset=0)]}})
+        store.record_step(task, {"type": "function_call_output", "call_id": "read", "output": json.dumps(page)})
         store.complete(task, answer)
         with store._connection() as db:
             db.execute("UPDATE turns SET created_at=? WHERE task_id=?", ("2026-12-15T19:20:00Z", task))
@@ -88,6 +98,12 @@ if __name__ == "__main__":
         root = Path(directory)
         store = Store(root)
         store.initialize()
-        seed_briefing(store)
+        brief_id = seed_briefing(store)
         seed_table(store)
-        uvicorn.run(create_app(root, clock=lambda: FIXED_NOW), host="0.0.0.0", port=8000)
+        app = create_app(root, clock=lambda: FIXED_NOW)
+
+        @app.get("/_fixture/briefing")
+        def fixture_identity():
+            return {"brief_id": brief_id}
+
+        uvicorn.run(app, host="0.0.0.0", port=8000)

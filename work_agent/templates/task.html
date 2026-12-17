@@ -4,6 +4,7 @@
 {% block title %}Assignment · Work Agent{% endblock %}
 {% block head %}
   <script src="{{ url_for('static', path='reading.js') }}" defer></script>
+  {% if task.status == "waiting" %}<link rel="stylesheet" href="{{ url_for('static', path='today-reply.css') }}">{% endif %}
 
 {% if (task.status in ("queued", "running") or task.evidence_wait) and not form_error and not control_error %}
 <script>
@@ -28,7 +29,7 @@
 {% else %}
 <a class="back" href="{{ url_for('index') }}#history">← Assignments</a>
 {% endif %}
-<section class="panel">
+<section class="panel" data-assignment-id="{{ task.id }}">
   <div class="heading">
     <h1>Assignment</h1>
     <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{{ status_label }}</span>
@@ -117,6 +118,22 @@
   <p><a href="{{ url_for('method_from_task', task_id=task.id) }}">Save reusable method</a></p>
   {% endif %}
 </section>
+{% if form_error %}<p class="notice" role="alert">{{ form_error }}</p>{% endif %}
+{% if waiting or task.can_follow_up %}
+<section class="panel" id="assignment-reply">
+  <h2>{% if task.evidence_wait %}Supply the answer yourself{% elif waiting %}Answer the question{% else %}Continue assignment{% endif %}</h2>
+  {% if not follow_up_enabled %}<p class="notice">Configure a model to continue this assignment.</p>{% endif %}
+  <form action="{{ url_for('answer' if waiting else 'follow_up', task_id=task.id) }}" method="post" enctype="multipart/form-data">
+    {% if waiting %}<input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">{% endif %}
+    <label for="follow-up">{{ "Your answer (optional with files)" if waiting else "Follow-up request" }}</label>
+    <textarea id="follow-up" name="request" rows="{{ 2 if waiting else 5 }}" maxlength="8000"{% if not waiting %} required{% endif %}>{{ draft }}</textarea>
+    <label for="files">Additional supporting files</label>
+    {% include "upload_help.html" %}
+    <input id="files" name="files" type="file" multiple aria-describedby="file-help">
+    <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>{{ "Send answer" if waiting else "Send follow-up" }}</button>
+  </form>
+</section>
+{% endif %}
 {% if task.status in ("queued", "running", "interrupted", "waiting") or task.can_retry_evidence_answer or control_error %}
 <section id="turn-controls" class="panel">
   <h2>Turn controls</h2>
@@ -124,7 +141,7 @@
   {% if task.status in ("queued", "running", "waiting") %}
   <form action="{{ url_for('stop_turn', task_id=task.id) }}" method="post">
     <input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">
-    <button type="submit">Stop</button>
+    <button type="submit"{% if waiting %} class="reply-stop"{% endif %}>Stop</button>
   </form>
   {% endif %}
   {% if task.status == "running" or correction_draft %}
@@ -141,22 +158,6 @@
     <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>Continue</button>
   </form>
   {% endif %}
-</section>
-{% endif %}
-{% if form_error %}<p class="notice" role="alert">{{ form_error }}</p>{% endif %}
-{% if waiting or task.can_follow_up %}
-<section class="panel">
-  <h2>{% if task.evidence_wait %}Supply the answer yourself{% elif waiting %}Answer the question{% else %}Continue assignment{% endif %}</h2>
-  {% if not follow_up_enabled %}<p class="notice">Configure a model to continue this assignment.</p>{% endif %}
-  <form action="{{ url_for('answer' if waiting else 'follow_up', task_id=task.id) }}" method="post" enctype="multipart/form-data">
-    {% if waiting %}<input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">{% endif %}
-    <label for="follow-up">{{ "Your answer" if waiting else "Follow-up request" }}</label>
-    <textarea id="follow-up" name="request" rows="5" maxlength="8000"{% if not waiting %} required{% endif %}>{{ draft }}</textarea>
-    <label for="files">Additional supporting files</label>
-    {% include "upload_help.html" %}
-    <input id="files" name="files" type="file" multiple aria-describedby="file-help">
-    <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>{{ "Send answer" if waiting else "Send follow-up" }}</button>
-  </form>
 </section>
 {% endif %}
 <section class="panel">

@@ -99,7 +99,10 @@ MORNING_BRIEF_INSTRUCTIONS = (
     "Write a concise morning brief across the user's tracked commitments. Call read_commitments at "
     "offset 0 and follow every next_offset before answering. Use today for relative dates. "
     + REVIEW_ORDER +
-    "Explain what the priority unblocks. If you prioritize an undated follow-up over overdue work, cite "
+    "Say what changed the priority or which decision is needed from the reader, if any. "
+    "Use a recorded deadline as the reason when that is all the evidence supports. "
+    "Avoid restating a task as its own benefit. Explain what it unblocks only when documented. "
+    "If you prioritize an undated follow-up over overdue work, cite "
     "the dependency or user priority that makes the follow-up more urgent. "
     "Use project names supported by titles or source text, including a "
     "project named in the upload's source_first_line. "

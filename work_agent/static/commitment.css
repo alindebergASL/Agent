@@ -1,0 +1,29 @@
+main { margin-top: 1rem; overflow-wrap: anywhere; }
+.back, .turn a { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 700; }
+.back { text-decoration: none; }
+.panel { border-radius: 1rem; }
+.heading { align-items: center; margin-bottom: 1rem; }
+.heading h1 { margin: 0; }
+.status { flex: none; max-width: 100%; padding: .3rem .65rem; }
+.status[data-state=open] { background: #e4f2ea; color: var(--accent); }
+.status[data-state=waiting] { background: #f7ebdc; color: #814007; }
+.facts { display: grid; grid-template-columns: auto minmax(0,1fr); margin: 0; }
+.facts > * { padding: .75rem 0; border-top: 1px solid var(--line); }
+.facts dt { color: var(--soft); }
+.facts dd { text-align: right; font-weight: 700; margin: 0; padding-left: 1rem; }
+.change { padding: .85rem 1rem; border-radius: .7rem; margin: .3rem 0; background: #eff6f1; }
+.record summary { min-height: 2.75rem; padding-block: .65rem; font-weight: 700; color: var(--accent); cursor: pointer; }
+.record .method-form { margin-top: .8rem; }
+.record :is(input, button, select) { min-height: 2.75rem; }
+#commitment-history h2 { font: 400 1.4rem/1.2 Fraunces, Georgia, serif; }
+.turn { position: relative; padding: .65rem 0 .65rem 1.5rem; margin: 0; scroll-margin-top: 1rem; }
+.turn + .turn { padding-top: .9rem; }
+.turn::before { content: ""; position: absolute; top: 1.18rem; left: .18rem; width: .55rem; height: .55rem; background: #a9bfb2; border-radius: 50%; }
+.turn + .turn::before { top: 1.43rem; }
+.turn:first-of-type::before, .turn:target::before { background: var(--accent); }
+.turn h3 { margin-top: 0; }
+.turn h3 span { font-size: .88rem; font-weight: 400; color: var(--soft); }
+.turn p { margin: .2rem 0; color: var(--soft); font-size: .92rem; }
+.turn .prose { color: var(--ink); font-size: 1rem; }
+.turn blockquote { margin: .7rem 0 0; padding-left: .75rem; border-left: .18rem solid #a9bfb2; font-size: .95rem; }
+:focus-visible { outline: 3px solid #277db5; outline-offset: 3px; }

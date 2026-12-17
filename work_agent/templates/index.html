@@ -7,10 +7,19 @@
 {%- endmacro %}
 
 {% macro assignment(task) %}<a href="{{ url_for('assignment', task_id=task.id) }}">{{ task.request|truncate(100) }}</a>{% endmacro %}
-{% macro item_url(item) %}{{ url_for('commitment_detail', item_id=item.id) }}{% endmacro %}
+{% macro item_url(item) %}{{ url_for('commitment_detail', item_id=item.id) }}?from=today{% endmacro %}
+{% macro quote(item) %}
+  {% if item.source_context and item.author == 'agent' and not item.user_field_revisions %}
+    <blockquote>{{ item.source_context if item.source_context|length <= 250 else item.evidence_text }}</blockquote>
+  {% endif %}
+{% endmacro %}
+{% macro evidence(item) %}
+  {% if item.source_task_id and item.author == 'user' %}<span class="earlier">Earlier source · {{ source(item) }}</span>
+  {% else %}{{ source(item) }}{% endif %}
+{% endmacro %}
 {% macro review_button() %}
 <form action="{{ url_for('morning_brief') }}" method="post">
-  <button type="submit"{% if not enabled %} disabled{% endif %}>{{ 'Update briefing' if brief else 'Run morning brief' }} <span aria-hidden="true">↗</span></button>
+  <button type="submit"{% if not enabled %} disabled{% endif %}>{{ 'Refresh briefing' if brief else 'Run morning brief' }}</button>
 </form>
 {% endmacro %}
 
@@ -20,31 +29,48 @@
     <a href="{{ url }}"{% if url == '#today' %} aria-current="page"{% endif %}>{{ text }}</a>
   </div>
 {% endmacro %}
-{% macro navigation() %}
+{% macro navigation(rail=false) %}
   <nav aria-label="Assignment features">
     {{ destination('#today', 'Today', 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5m11-11L19 5M7 12a5 5 0 1 1 10 0a5 5 0 1 1-10 0') }}
     {{ destination(url_for('commitments'), 'My commitments', 'M2 6l2.5 2.5L9 4m3 3h10M2 16l2.5 2.5L9 14m3 3h10') }}
+    {% if goals %}{{ destination('#goals', 'Personal goals', 'M5 22V3l14 2-4 5 4 4-14-2') }}{% endif %}
     {{ destination('#recent', 'Recent files', 'M2 5h8l2 2h10v13H2zM2 10h20') }}
-    {{ destination(url_for('memory'), 'Memory', 'M12 12C4 -5-4 14 6 15c-1 8 6 7 6-3zm0 0C20 -5 28 14 18 15c1 8-6 7-6-3z') }}
     {{ destination('#history', 'Assignments', 'M4 4h16v16H4zM8 9h8M8 14h5') }}
+    {{ destination(url_for('memory'), 'Memory', 'M12 12C4 -5-4 14 6 15c-1 8 6 7 6-3zm0 0C20 -5 28 14 18 15c1 8-6 7-6-3z') }}
+    {% if rail %}<details class="more-tools"><summary>More tools</summary>{% endif %}
     {{ destination(url_for('responsibility'), 'Weekly responsibility', 'M3 5h18v16H3zM3 10h18M8 3v4m8-4v4') }}
     {{ destination(url_for('watches'), 'Watches', 'M2 12Q12-4 22 12Q12 28 2 12zM9 12a3 3 0 1 1 6 0a3 3 0 1 1-6 0') }}
     {{ destination(url_for('project_notes'), 'Project notes', 'M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8m-8 4h4') }}
     {{ destination(url_for('methods'), 'Saved methods', 'M5 3h14v18l-7-5-7 5z') }}
     {{ destination(url_for('repair_proposals'), 'Repair proposals', 'M3 6h18M3 12h18M3 18h18M9 4v4m7 2v4M6 16v4') }}
+    {% if rail %}</details>{% endif %}
   </nav>
 {% endmacro %}
 
 {% block title %}Today · Work Agent{% endblock %}
 {% block head %}
   <script src="{{ url_for('static', path='reading.js') }}" defer></script>
-<link rel="stylesheet" href="{{ url_for('static', path='today.css') }}">{% endblock %}
+  <script src="{{ url_for('static', path='today-reading.js') }}" defer></script>
+  {% if questions %}<script src="{{ url_for('static', path='today-reply.js') }}" defer></script>{% endif %}
+  <link rel="stylesheet" href="{{ url_for('static', path='today.css') }}">
+  {% if questions %}<link rel="stylesheet" href="{{ url_for('static', path='today-reply.css') }}">{% endif %}
+{% endblock %}
 {% block header %}
 <header class="rail">
   {{ brand() }}
-  <a class="new" href="#request"><span aria-hidden="true">+</span> New assignment</a>
-  {{ navigation() }}
-  <details class="menu"><summary>Menu</summary>{{ navigation() }}</details>
+  <a class="new" href="#request" aria-label="New assignment"><span aria-hidden="true">+</span><span>New assignment</span></a>
+  {{ navigation(rail=true) }}
+  <div class="mobile-nav">
+    <nav aria-label="Quick access">
+      {{ destination('#today', 'Today', 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5m11-11L19 5M7 12a5 5 0 1 1 10 0a5 5 0 1 1-10 0') }}
+      {{ destination(url_for('commitments'), 'Commitments', 'M2 6l2.5 2.5L9 4m3 3h10M2 16l2.5 2.5L9 14m3 3h10') }}
+      {{ destination('#recent', 'Files', 'M2 5h8l2 2h10v13H2zM2 10h20') }}
+    </nav>
+    <details class="menu">
+      <summary><span aria-hidden="true">•••</span> Menu</summary>
+      {{ navigation() }}
+    </details>
+  </div>
   {% if display_name %}<div class="profile"><span>{{ display_name[0]|upper }}</span>{{ display_name }}</div>{% endif %}
 </header>
 {% endblock %}
@@ -53,83 +79,23 @@
   <time class="eyebrow" datetime="{{ day }}">{{ day.strftime('%A, %B') }} {{ day.day }}</time>
   <h1>Good {{ greeting }}{% if display_name %}, {{ display_name }}{% endif %}.</h1>
   <p>
-    {% if questions %}{{ questions|length }} assignment{{ 's need' if questions|length != 1 else ' needs' }} your input.
-    {% elif watch_attention %}{{ watch_attention|length }} watch update{{ 's' if watch_attention|length != 1 }} to review.
-    {% elif opened %}{{ opened|length }} open commitment{{ 's' if opened|length != 1 }}.
-    {% elif active %}Agent is tracking your work.
-    {% elif waiting %}You’re waiting on {{ waiting|length }} commitment{{ 's' if waiting|length != 1 }}.
-    {% else %}No outstanding questions.{% endif %}
-    {% if goals %}<a href="#goals">View goals</a>{% endif %}
-    {% if files %}<a href="#recent">View recent files</a>{% endif %}
+    {% if questions %}{{ questions|length }} assignment{{ 's need' if questions|length != 1 else ' needs' }} your input.{% endif %}
+    {% if opened %}{{ opened|length }} open commitment{{ 's' if opened|length != 1 }}.{% endif %}
+    {% if waiting %}{{ waiting|length }} waiting.{% endif %}
+    {% if watch_attention %}{{ watch_attention|length }} watch update{{ 's' if watch_attention|length != 1 }} to review.{% endif %}
+    {% if not (questions or opened or waiting or watch_attention) %}{{ 'Agent is tracking your work.' if active else 'No outstanding questions.' }}{% endif %}
   </p>
 </header>
 <div class="workspace">
   {% set composing = error or prior_revision or draft %}
   {% if composing %}{% include 'assignment_form.html' %}{% endif %}
-  {% include 'watch_attention.html' %}
-  <div class="columns">
-    <div>
-      <section id="briefing">
-        <h2>Morning briefing</h2>
-        <div class="focus">
-          {% if questions %}
-            {% set task = questions[0] %}
-            <div class="eyebrow">Waiting for your input</div>
-            <h3>{{ task.request|truncate(118) }}</h3>
-            <p>{{ task.response|truncate(320) }}</p>
-            <div class="actions">
-              <a class="primary" href="{{ url_for('assignment', task_id=task.id) }}">Answer assignment <span aria-hidden="true">↗</span></a>
-              {% if questions|length > 1 %}<a href="#history">All assignments</a>{% endif %}
-            </div>
-          {% elif fresh %}
-            <div class="eyebrow">Today’s saved brief</div>
-            <div class="artifact-markdown answer" role="region" aria-label="Saved morning briefing">{{ brief.response|assignment_markdown(brief.task_id)|safe }}</div>
-          {% elif brief %}
-            <div class="eyebrow">Morning brief</div>
-            <h3>Time for a fresh briefing</h3>
-            <p>Update the briefing to see what needs your attention now. Your previous brief is still available below.</p>
-          {% elif opened %}
-            {% set item = opened[0] %}
-            <div class="eyebrow">Latest update · Open</div>
-            <h3>{{ item.title }}</h3>
-            <p class="meta">{{ item.owner or 'Unassigned' }}{% if item.due_date %} · Due <time datetime="{{ item.due_date }}">{{ item.due_date }}</time>{% endif %}</p>
-            {% if item.source_context and item.author == 'agent' and not item.user_field_revisions %}<blockquote>{{ item.source_context|truncate(250) }}</blockquote>{% endif %}
-            <div class="actions">
-              <a class="primary" href="{{ item_url(item) }}">Review commitment <span aria-hidden="true">↗</span></a>
-              {{ source(item) }}
-            </div>
-          {% elif waiting %}
-            <h3>No open commitments</h3>
-            <p>Check who you’re waiting on or run a review of recent changes.</p>
-            <a href="{{ url_for('commitments') }}">All commitments ↗</a>
-          {% elif active %}
-            <div class="eyebrow">In progress</div>
-            <h3>{{ assignment(active[0]) }}</h3>
-            {{ state(active[0]) }}
-          {% elif goals %}
-            <h3>Choose a next step for your goals</h3>
-            <p>Run a briefing for suggestions or link a commitment in Memory.</p>
-            <a href="#goals">Review your goals ↓</a>
-          {% elif has_commitments or brief %}
-            <h3>No open commitments</h3>
-            <p>Run a briefing to review recent changes and completed work.</p>
-          {% else %}
-            <h3>Start with your meeting notes</h3>
-            <p>Ask Agent to track what you promised and what you’re waiting on. You can also add commitments yourself.</p>
-            <div class="actions"><a class="primary" href="#request">New assignment</a><a href="{{ url_for('commitments') }}">My commitments ↗</a></div>
-          {% endif %}
-        </div>
-        {% if has_commitments or brief or goals %}
-        <div class="review">
-          <div>
-            {% if brief %}<a href="{{ url_for('assignment', task_id=brief.task_id) }}">Last morning brief</a>
-            {% else %}What changed since yesterday?{% endif %}
-          </div>
-          {{ review_button() }}
-        </div>
-        {% endif %}
-      </section>
-      <section id="recent">
+  {% set side = upcoming or waiting or active or undated or goals %}
+  <div class="columns{% if not side %} single{% endif %}">
+    <div class="main-column">
+      {% include 'today_briefing.html' %}
+      {% if not composing %}{% include 'assignment_form.html' %}{% endif %}
+      {% include 'watch_attention.html' %}
+      <section id="recent"{% if not files %} class="empty"{% endif %}>
         <h2>Recent files</h2>
         {% for file in files %}
         <a class="row" href="{{ url_for('artifact', task_id=file.task_id, name=file.name) }}?revision={{ file.revision }}">
@@ -139,7 +105,9 @@
         {% else %}<p>Saved files will appear here with their revision numbers.</p>{% endfor %}
       </section>
     </div>
+    {% if side %}
     <aside>
+      {% if upcoming %}
       <section>
         <h2>Coming up</h2>
         {% for entry in upcoming %}
@@ -148,25 +116,44 @@
           <span>
           {% if entry.item %}
             <strong>{{ entry.item.title }}</strong>
-            <small>{% if entry.day < day %}Overdue · {% elif entry.day == day %}Due today · {% endif %}{{ entry.item.owner or 'Unassigned' }} · {{ entry.item.status|capitalize }}</small>
+            <small>{{ entry.item.owner or 'Unassigned' }} · {{ entry.item.status|capitalize }}</small>
           {% else %}
             <strong>Weekly responsibility</strong>
             <small><time data-next-run-at="{{ entry.epoch }}" datetime="{{ entry.at.isoformat() }}">{{ entry.at.strftime('%A at %-I:%M %p %Z') }}</time></small>
           {% endif %}
           </span>
         </a>
-        {% else %}<p>No upcoming deadlines or weekly runs.</p>{% endfor %}
+        {% endfor %}
       </section>
+      {% endif %}
+      {% if undated %}
       <section>
+        <h2>Without a deadline</h2>
+        {% for item in undated %}
+        <article class="undated">
+          <a href="{{ item_url(item) }}">{{ item.title }}</a>
+          <small>{{ item.owner or 'Unassigned' }}</small>
+          {{ quote(item) }}
+          {{ evidence(item) }}
+        </article>
+        {% endfor %}
+      </section>
+      {% endif %}
+      {% if waiting %}
+      <section id="waiting">
         <h2>Waiting on</h2>
         {% for item in waiting[:3] %}
         <a class="row" href="{{ item_url(item) }}">
           <span class="avatar">{{ item.owner[:1]|upper or '·' }}</span>
-          <span><strong>{{ item.owner or 'Unassigned' }}</strong><small>{{ item.title }}</small></span>
+          <span><strong>{{ item.owner or 'Unassigned' }}</strong><small>{{ item.title }}</small>
+            {% if item.due_date %}<small>{{ 'Overdue' if item.due_date < day.isoformat() else 'Due' }} · <time datetime="{{ item.due_date }}">{{ item.due_date }}</time></small>{% endif %}
+          </span>
         </a>
-        {% else %}<p>No commitments marked waiting.</p>{% endfor %}
-        <a class="more" href="{{ url_for('commitments') }}">All commitments ↗</a>
+        {% endfor %}
       </section>
+      {% endif %}
+      {% if has_commitments %}<a class="more" href="{{ url_for('commitments') }}">All commitments ↗</a>{% endif %}
+      {% if goals %}{% include 'today_goals.html' %}{% endif %}
       {% if active %}
       <section>
         <h2>Ongoing work</h2>
@@ -175,20 +162,23 @@
       </section>
       {% endif %}
     </aside>
+    {% endif %}
   </div>
-  {% if goals %}{% include 'today_goals.html' %}{% endif %}
-  {% if not composing %}{% include 'assignment_form.html' %}{% endif %}
   <section id="history">
     <h2>Assignments</h2>
     <ul class="entries">
       {% for task in tasks %}
       <li><div>
         <a class="history-link" href="{{ url_for('assignment', task_id=task.id) }}">
-          {{ task.request|truncate(100) }}
-          <small>{% if task.brief_number %}Morning brief {{ task.brief_number }} · {% endif %}
-            <time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
-            {% if task.first_file %} · {{ task.first_file }}{% endif %}
-          </small>
+          {% if task.brief_number %}
+            <strong>Morning brief {{ task.brief_number }}</strong> · <time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
+            {% if task.brief_summary %}<small>{{ task.brief_summary }}</small>{% endif %}
+          {% else %}
+            {{ task.request|truncate(100) }}
+            <small><time datetime="{{ task.started.isoformat() }}">{{ task.started.strftime('%b %-d, %Y · %-I:%M %p %Z') }}</time>
+              {% if task.first_file %} · {{ task.first_file }}{% endif %}
+            </small>
+          {% endif %}
         </a>
         {% if task.deliveries %}{{ file_status(task.id, task.deliveries) }}{% endif %}</div>
         {{ state(task) }}
