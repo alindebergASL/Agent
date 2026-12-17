@@ -16,7 +16,11 @@ Look for **Saved to memory** on the completed turn. Follow the revision to inspe
 
 Ask “What should I focus on?” for personal planning. “What should I focus on in this report?” limits the question to the report. A planning question in chat leaves the shared review window unchanged. Use the morning brief or commitment review for linked steps and changes since the last review.
 
-To bring one goal into an assignment, say “Use my saved expansion goal” or “Use goal #3” with the number on **Memory**. Agent checks the words you give against the active goal text. If more than one goal fits or none does, reply with the number or ask to proceed without goals. Use “Change goal #3 to …” or “Retire goal #3” for an edit. Restate an edit in full if asked to clarify. A correction, answer or retry can continue the same selection. Repeat the selection for a new follow-up. Filenames, linked commitments and matching topics never establish a customer relationship.
+To bring one goal into an assignment, start with “Use my saved expansion goal” or “Use goal #3” with its number on **Memory**. Agent checks descriptive words against active goals. An unresolved name or qualifier prompts a question before the model sees any goals. Only in response to that question can you type “3”, “#3” or “goal #3” to select a goal for reading. You can also reply “Proceed without goals”. Filenames, linked commitments and matching topics never establish a customer relationship.
+
+Give an edit as a direct command such as “Change goal #3 to expand only after approval.” or “Retire goal #3.” A number alone never confirms a change. For conditional instructions or unusual wording, review and edit the entry in **Memory**. Check **Saved to memory** to see what was actually published.
+
+An answer or file attachment can continue the same work. A correction replaces the active request, so repeat the selection if it still matters. New follow-ups also start with a fresh selection. If a retry finds the target of an edit has changed or become ambiguous, check the current wording in **Memory** and give a fresh command with the goal number. The original attempt stays in history.
 
 Entries saved without a horizon have historically applied to all work. For a private reminder, open the entry in **Memory**, clear any goal links, choose **Planning reminder only** and save. This keeps the wording and previous revisions. It does not add a goal card or schedule a notification. Earlier answers, files, notes and methods may still quote old wording. Their contents are historical sources.
 
@@ -33,7 +37,7 @@ export WORK_AGENT_PORT=8051
 export OPENAI_MODEL=gpt-6.2-sol
 trial=(docker compose -p "agent-guidance-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
 "${trial[@]}" build app
-"${trial[@]}" run --rm --no-deps app python -m unittest tests.test_selective_memory tests.test_guidance_storage tests.test_guidance_journeys tests.test_goal_storage tests.test_goal_workflow -v
+"${trial[@]}" run --rm --no-deps app python -m unittest tests.test_goal_authorization tests.test_goal_continuity tests.test_selective_memory tests.test_guidance_storage tests.test_guidance_journeys tests.test_goal_storage tests.test_goal_workflow -v
 "${trial[@]}" run --rm --no-deps app python -m unittest discover -s tests -v
 "${trial[@]}" up -d --no-build --pull never app
 "${trial[@]}" ps
@@ -87,3 +91,12 @@ The worker records a guidance snapshot and sends the current text, dates, revisi
 The app publishes staged guidance in the transaction that completes a turn. Stop, correction, failure and pauses discard drafts. A request for clarification may require restating the instruction in the answer. If you edit visible guidance during generation, the app rejects the stale result and leaves the brief's review position unchanged. Choose **Retry with current guidance** on the failed assignment. The original files and request stay in place, and the failed attempt remains in history. Only a deliberate retry starts another attempt. An edit to a goal excluded from a document review can still make an earlier morning brief stale without blocking that document.
 
 The worker compares the full applicable set again at publication, even when it started empty. A fresh ordinary request with no applicable items and no schedule has no guidance block, including its Pacific date. A standing preference keeps that block and the recall instructions present. This is the same behavior as an empty workspace when the only saved goal is excluded.
+
+## Rehearse an upgrade and rollback
+
+Treat the image and its data as a pair. The older reader in PR #40 sends personal goals to ordinary assignments and ignores the planning-reminder flag. Even **Continue** on an interrupted task can expose a reminder. SQLite integrity checks alone cannot detect this exposure. Never start that image on the upgraded live volume.
+
+1. Before upgrading, stop writes and the worker. Record the image digest and take a protected snapshot of the entire `/data` volume, including `agent.sqlite3` and `runs/`. Preserve the original and restore a copy to a fresh isolated volume. Verify the backup against the matching image with model credentials, external connections and scheduling disabled.
+2. Rehearse on synthetic data. Upgrade a copy, edit a preference, add a planning reminder and interrupt an ordinary assignment with a file. Snapshot the stopped workspace again. On separate copies, use each version’s Store to initialize and continue the assignment offline. Compare the applicable revisions before inference. Only the preference should appear on ordinary work with the new reader. Confirm that personal planning still receives the reminder. Check original file bytes, revision history, `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+3. If rollback is needed, freeze writes again and preserve the complete current volume and image digest. Compare it with the pre-upgrade snapshot using compatible readers offline. Reconcile intervening assignments, files, memory edits, commitments and schedule changes before reopening service. Check pending work for duplicate effects. Keep unsupported private entries out of the older reader. If scope or changes cannot be preserved safely, recover with a compatible fixed image and the newer snapshot.
+4. For an approved downgrade, restore the pre-upgrade snapshot into a new volume with its matching older image. Apply only reconciled, compatible changes. Verify the recovered state and memory scope offline before enabling workers or access. Retain both snapshots until reconciliation is complete.

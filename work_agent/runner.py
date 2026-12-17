@@ -910,6 +910,7 @@ def run_assignment(
     tool_scope: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> str:
     if guidance and guidance.get("question"):
+        record({"type": "goal_clarification"})
         raise NeedsUserInput(guidance["question"])
     saved_artifacts = saved_artifacts or {}
     pdf_layouts = pdf_layouts or {}
