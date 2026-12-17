@@ -390,8 +390,10 @@ class CommitmentStore:
 
     def commitment_history(self, item_id):
         with self._connection() as db:
-            return [_public(row) for row in db.execute(
+            rows = [_public(row) for row in db.execute(
                 "SELECT * FROM commitment_revisions WHERE id=? ORDER BY revision", (item_id,))]
+            _add_revision_context(db, [row for row in rows if row["status"] == "done"])
+            return rows
 
     def save_commitment(self, fields, *, item_id=None, expected_revision=None):
         values = _fields(fields, item_id is None)

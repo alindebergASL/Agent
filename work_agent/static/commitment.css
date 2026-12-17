@@ -4,7 +4,7 @@ main { margin-top: 1rem; overflow-wrap: anywhere; }
 .panel { border-radius: 1rem; }
 .heading { align-items: center; margin-bottom: 1rem; }
 .heading h1 { margin: 0; }
-.status { flex: none; padding: .3rem .65rem; }
+.status { flex: none; max-width: 100%; padding: .3rem .65rem; }
 .status[data-state=open] { background: #e4f2ea; color: var(--accent); }
 .status[data-state=waiting] { background: #f7ebdc; color: #814007; }
 .facts { display: grid; grid-template-columns: auto minmax(0,1fr); margin: 0; }

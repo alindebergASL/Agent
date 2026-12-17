@@ -25,7 +25,7 @@ from .commitment_pages import install_commitment_pages
 from .guidance_pages import install_guidance_pages
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
-from .artifact_preview import assignment_markdown, is_upload_name, markdown_preview
+from .artifact_preview import assignment_markdown, briefing_markdown, is_upload_name, markdown_preview
 from .connected_sources import ConnectedSources
 from .commitment_tools import CommitmentTools
 from .evidence_changes import AssignmentEvidenceChanges
@@ -293,6 +293,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
     app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=APP_DIR / "templates")
     templates.env.filters["assignment_markdown"] = assignment_markdown
+    templates.env.filters["briefing_markdown"] = briefing_markdown
     install_commitment_pages(app, store, templates, check_form_origin, check_form_size, wake, model is not None)
     install_guidance_pages(app, store, templates, check_form_origin, check_form_size)
     install_note_pages(app, store, templates, check_form_origin, check_form_size)

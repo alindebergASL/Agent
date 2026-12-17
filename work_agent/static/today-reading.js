@@ -4,24 +4,27 @@
   const panel = document.getElementById("briefing");
   const brief = panel.querySelector(".saved-brief");
   const links = Array.from(panel.querySelectorAll(".saved-brief .answer a[href]"));
+  const priorityLinks = Array.from(panel.querySelectorAll(".priority-text a[href]"));
   const briefId = brief?.dataset.briefId;
 
-  brief?.addEventListener("click", event => {
+  panel.addEventListener("click", event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey) return;
     const link = event.target.closest("a[href]");
-    const citation = links.indexOf(link) + 1;
+    const priority = priorityLinks.includes(link);
+    const citation = (priority ? priorityLinks : links).indexOf(link) + 1;
     if (!citation || !briefId || link.target || link.hasAttribute("download")) return;
     const url = new URL(link.href);
     if (url.origin !== location.origin) return;
 
-    const reading = {briefId, citation, top: link.getBoundingClientRect().top};
+    const reading = {briefId, citation, priority, top: link.getBoundingClientRect().top};
     history.replaceState({...history.state, reading}, "");
     // Preserve the canonical citation in the saved answer and when copying a link.
     if (/^\/commitments\/\d+$/.test(url.pathname) && /^#revision-\d+$/.test(url.hash)) {
       url.searchParams.set("from", "today");
       url.searchParams.set("brief", briefId);
       url.searchParams.set("citation", citation);
+      if (priority) url.searchParams.set("priority", "1");
       event.preventDefault();
       location.assign(url);
     }
@@ -29,17 +32,19 @@
 
   function restoreCitation() {
     // Back to Today creates a new local visit. Browser Back restores an old one.
-    const anchor = location.hash.match(/^#briefing-([a-f0-9]{32})-([1-9]\d{0,5})$/);
+    const anchor = location.hash.match(/^#(priority|briefing)-([a-f0-9]{32})-([1-9]\d{0,5})$/);
     const {reading, ...rest} = history.state || {};
     if (reading) history.replaceState(rest, "");
-    const target = reading || (anchor && {briefId: anchor[1], citation: Number(anchor[2])});
+    const target = reading || (anchor && {
+      priority: anchor[1] === "priority", briefId: anchor[2], citation: Number(anchor[3]),
+    });
     if (!target) return;
-    const link = links[target.citation - 1];
+    const link = (target.priority ? priorityLinks : links)[target.citation - 1];
     if (!link || briefId !== target.briefId) {
       panel.scrollIntoView();
       return;
     }
-    brief.open = true;
+    if (!target.priority) brief.open = true;
     // Let native history scrolling and font layout settle before restoring the
     // exact line. A changed viewport may need to center the link instead.
     document.fonts.ready.then(() => requestAnimationFrame(() => {

@@ -29,7 +29,7 @@
 {% else %}
 <a class="back" href="{{ url_for('index') }}#history">← Assignments</a>
 {% endif %}
-<section class="panel">
+<section class="panel" data-assignment-id="{{ task.id }}">
   <div class="heading">
     <h1>Assignment</h1>
     <span class="status" data-state="{{ task.status }}" data-task-status="{{ task.status }}">{{ status_label }}</span>

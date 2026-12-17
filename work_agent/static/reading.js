@@ -67,3 +67,40 @@ for (const table of document.querySelectorAll(".artifact-markdown table")) {
   }
   table.classList.add("labelled");
 }
+
+// Keep copied citations canonical. Only a normal click in an assignment adds
+// the originating turn and link position used by the commitment reader.
+const assignment = document.querySelector("[data-assignment-id]");
+if (assignment) {
+  for (const turn of assignment.querySelectorAll("[data-turn-id]")) {
+    turn.querySelectorAll(".artifact-markdown a[href]").forEach((link, index) => {
+      if (!/^\/commitments\/[1-9]\d*#revision-[1-9]\d*$/.test(link.getAttribute("href"))) return;
+      link.id = `turn-${turn.dataset.turnId}-citation-${index + 1}`;
+      link.addEventListener("click", event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+            event.shiftKey || event.altKey || link.target || link.hasAttribute("download")) return;
+        const url = new URL(link.href);
+        url.search = new URLSearchParams({
+          from: "assignment", task: assignment.dataset.assignmentId,
+          turn: turn.dataset.turnId, citation: index + 1,
+        });
+        event.preventDefault();
+        history.replaceState({...history.state, assignmentCitation: link.id}, "");
+        location.assign(url);
+      });
+    });
+  }
+  function restoreAssignmentCitation() {
+    const {assignmentCitation, ...rest} = history.state || {};
+    if (assignmentCitation) history.replaceState(rest, "");
+    const id = assignmentCitation || location.hash.slice(1);
+    if (!/^turn-\d+-citation-\d+$/.test(id)) return;
+    const link = document.getElementById(id);
+    if (link) document.fonts.ready.then(() => requestAnimationFrame(() => {
+      link.focus({preventScroll: true});
+      link.scrollIntoView({block: "nearest"});
+    }));
+  }
+  // History state may be restored just after pageshow.
+  window.addEventListener("pageshow", () => setTimeout(restoreAssignmentCitation, 0));
+}

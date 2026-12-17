@@ -21,6 +21,10 @@ def check_today(page, home, touch, screenshots, cached):
     focus = page.locator('#briefing [data-focus-item="1"][data-revision="2"]')
     for text in ("Due today", "Prepare the forum agenda", "Alex", "December 22", "December 15"):
         expect(focus).to_contain_text(text)
+    priority = page.locator(".brief-priority")
+    expect(priority).to_be_in_viewport(ratio=1)
+    expect(priority).to_contain_text("Today’s priority: Prepare the forum agenda.")
+    assert priority.bounding_box()["y"] < focus.bounding_box()["y"]
     primary = focus.locator(".primary")
     expect(primary).to_be_in_viewport(ratio=1)
     assert primary.evaluate("""link => {
@@ -37,6 +41,19 @@ def check_today(page, home, touch, screenshots, cached):
     expect(page.locator("#history")).to_contain_text("No commitment changes")
     expect(page.locator("#waiting")).to_contain_text("Morgan")
     capture("today")
+    priority_link = priority.locator("a").first
+    expect(priority_link).to_have_attribute("href", "/commitments/1#revision-2")
+    activate(priority_link)
+    expect(page.locator("#revision-2:target")).to_be_visible()
+    expect(page.locator(".facts")).to_be_visible()
+    expect(page.locator(".edit form")).to_be_hidden()
+    page.evaluate("history.back()")
+    expect(priority_link).to_be_focused()
+    expect(page.locator(".saved-brief .answer")).to_be_hidden()
+    activate(priority_link)
+    activate(page.locator(".back"))
+    expect(priority_link).to_be_focused()
+    expect(page.locator(".saved-brief .answer")).to_be_hidden()
     activate(primary)
     page.wait_for_url(home + "commitments/1?from=today")
     expect(page.locator(".facts")).to_contain_text("December 15, 2026")
@@ -91,6 +108,32 @@ def check_today(page, home, touch, screenshots, cached):
     expect(links.nth(1)).to_be_focused()
     expect(links.nth(1)).to_be_in_viewport()
 
+    # The same pinned citations must also open as evidence from the saved turn.
+    activate(brief.locator(".brief-record"))
+    turn = page.locator("[data-turn-id]").first
+    turn_id = turn.get_attribute("data-turn-id")
+    saved = turn.locator(".artifact-markdown a")
+    expect(saved).to_have_count(5)
+    for index, item, revision in ((0, 1, 2), (1, 2, 2), (3, 3, 1)):
+        citation = saved.nth(index)
+        expect(citation).to_have_attribute("href", f"/commitments/{item}#revision-{revision}")
+        activate(citation)
+        expect(page.locator(f"#revision-{revision}:target")).to_be_in_viewport()
+        expect(page.locator(".facts")).to_be_visible()
+        expect(page.locator(".edit form")).to_be_hidden()
+        if item == 2:
+            expect(page.locator(":target")).to_contain_text("Marked done · Unconfirmed")
+            capture("assignment-evidence")
+        back = page.locator(".back")
+        expect(back).to_contain_text("Back to assignment")
+        expect(back).to_have_attribute("href", home + f"tasks/{brief_id}#turn-{turn_id}-citation-{index+1}")
+        if item == 3:
+            page.evaluate("history.back()")
+        else:
+            activate(back)
+        expect(citation).to_be_focused()
+        expect(citation).to_be_in_viewport()
+    page.goto(home)
     activate(page.locator("a.new"))
     expect(page.locator("#request")).to_be_focused()
     activate(page.locator(".attachments summary"))
@@ -179,8 +222,8 @@ def check_layout(page, home, touch):
     expect(page.locator("#history h2")).to_be_in_viewport()
 
 
-def check_stale(browser, home):
-    page = browser.new_page()
+def check_stale(context, home):
+    page = context.new_page()
     marker = page.request.get(home + "_fixture/briefing")
     if not marker.ok:
         raise RuntimeError("Stale check requires the temporary tests.briefing_fixture.")
@@ -190,7 +233,7 @@ def check_stale(browser, home):
     brief.locator("summary").click()
     brief.locator(".answer a").first.click()
     expect(page.locator("#revision-2:target")).to_be_visible()
-    other = page.context.new_page()
+    other = context.new_page()
     other.goto(home + "commitments/1?from=today")
     other.locator(".edit summary").click()
     other.locator("#title").fill("Updated in another tab")
@@ -201,6 +244,7 @@ def check_stale(browser, home):
     expect(page.locator("#briefing .refresh-hint")).to_be_visible()
     expect(page.locator("#briefing")).to_contain_text("Updated in another tab")
     expect(brief).to_have_count(0)
+    expect(page.locator(".brief-priority")).to_have_count(0)
     page.close()
     print("Changed a commitment in another tab. Back removed the stale recommendation.")
 
@@ -229,7 +273,9 @@ def main():
             print(f"{width}px – order IDs, header words, {links}, overflow and return to Assignments passed")
             page.close()
         if args.check_stale:
-            check_stale(browser, home)
+            # browser.new_page() owns an implicit single-page context.
+            with browser.new_context() as context:
+                check_stale(context, home)
         browser.close()
 
 

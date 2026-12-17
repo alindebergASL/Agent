@@ -6,6 +6,7 @@ from urllib.parse import quote, urljoin
 
 from fastapi.testclient import TestClient
 
+from work_agent.artifact_preview import assignment_markdown, briefing_markdown
 from work_agent.storage import Store
 from work_agent.web import create_app
 
@@ -226,3 +227,24 @@ class ArtifactPreviewTests(unittest.TestCase):
         self.assertEqual(markup.http_links(), [])
         self.assertIn("&lt;script&gt;inert&lt;/script&gt;", response.text)
         self.assertEqual(self.client.get(url, params={"download": 1}).content, csv.encode())
+
+
+class BriefingPreviewTests(unittest.TestCase):
+    def test_lead_uses_the_same_scoped_links_and_escaping_as_the_answer(self):
+        task = "a" * 32
+        lead = "Review [the plan](../uploads/plan.txt#L1) <script>alert(1)</script>"
+        for prefix in ("", "### Start here\n\n", "1. ", "### Start here\n\n- "):
+            with self.subTest(prefix=prefix):
+                response = prefix + lead + "\n\nOther updates"
+                opening, full = briefing_markdown(response, task)
+                self.assertIn(f'href="/tasks/{task}/uploads/plan.txt#L1"', opening)
+                self.assertNotIn("<script>", opening)
+                self.assertIn("&lt;script&gt;", opening)
+                self.assertNotIn("Other updates", opening)
+                self.assertEqual(full, assignment_markdown(response, task))
+
+    def test_never_promotes_a_table_cell_or_code_example_to_a_priority(self):
+        for response in ("|Task|Due|\n|---|---|\n|Review|Tomorrow|", "```\nexample\n```"):
+            opening, full = briefing_markdown(response, "a" * 32)
+            self.assertEqual(opening, "")
+            self.assertEqual(full, assignment_markdown(response, "a" * 32))

@@ -143,3 +143,27 @@ def assignment_markdown(content, task_id, revisions=None):
         # the resolved URL and never rewrites link-shaped text inside code.
         parser = _ResultMarkdown(task_url, revisions)
     return parser.render(content, {"assignment_url": task_url})
+
+
+def briefing_markdown(content, task_id):
+    """Show the saved opening verbatim, with the same link handling as the full answer."""
+    env = {"assignment_url": f"/tasks/{task_id}"}
+    tokens = markdown_preview.parse(content, env)
+    render = markdown_preview.renderer.render
+    # The review leads with its recommendation. Keep the complete opening
+    # paragraph, including any qualification and reference-style citations.
+    # A heading can itself name the recommendation, or just introduce it.
+    lead = []
+    for token in tokens:
+        if token.type == "inline":
+            # Reuse the already parsed inline tokens. A list can contribute its
+            # first point without copying an incomplete list into the preview.
+            lead.append(f"<p>{render([token], markdown_preview.options, env)}</p>")
+        elif token.type == "paragraph_close":
+            break
+        elif token.type == "heading_open" and lead:
+            break
+        elif token.type not in {"heading_open", "heading_close", "paragraph_open",
+                                "bullet_list_open", "ordered_list_open", "list_item_open"}:
+            break
+    return "".join(lead), render(tokens, markdown_preview.options, env)

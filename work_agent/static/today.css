@@ -215,3 +215,26 @@ aside .more, .undated a { display: inline-flex; align-items: center; min-height:
 .goal-status-link { display: inline-flex; align-items: center; min-height: 2.75rem; font-size: .875rem; }
 .goal-actions { display: flex; flex-wrap: wrap; column-gap: 1rem; }
 .goal-actions a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+
+/* The model's recommendation and the calendar's next date can differ. */
+.brief-priority {
+  background: #edf5ef; border-left: .25rem solid var(--accent);
+  border-radius: .25rem .9rem .9rem .25rem; padding: 1rem 1.15rem;
+}
+.brief-priority:not(:first-child) { margin-top: 1rem; }
+.brief-priority .eyebrow { margin: 0 0 .4rem; }
+.priority-text > * {
+  font: 400 clamp(1.05rem, 1.45vw, 1.22rem)/1.45 Inter, sans-serif;
+  color: var(--ink); letter-spacing: -.01em; margin: 0;
+}
+.priority-text > p:first-child:not(:only-child) { font-weight: 700; margin-bottom: .3rem; }
+.priority-text a { font-weight: 700; text-decoration: underline; text-decoration-thickness: 1px; }
+.brief-priority:not([hidden]) + .focus {
+  padding: 1rem 0 0; border: 0; border-radius: 0; background: transparent;
+}
+.brief-priority + .focus h2 { font-size: 1.1rem; }
+.brief-priority + .focus .actions { margin-top: .6rem; }
+.brief-priority + .focus .primary {
+  color: var(--accent); background: transparent; border: 1px solid #acc7b7;
+}
+.brief-priority + .focus .primary:hover { background: #edf5ef; }

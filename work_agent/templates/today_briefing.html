@@ -27,7 +27,18 @@
   {% endif %}
 {% endmacro %}
 
+{% macro priority() %}
+  {% if lead %}
+    <section class="brief-priority" data-current-brief aria-labelledby="priority-title">
+      <h2 class="eyebrow" id="priority-title">{{ 'Your priority' if opened else 'Morning brief' }}</h2>
+      <div class="priority-text">{{ lead|safe }}</div>
+    </section>
+  {% endif %}
+{% endmacro %}
+
+{% if fresh %}{% set lead, answer = brief.response|briefing_markdown(brief.task_id) %}{% endif %}
 <section id="briefing" aria-label="Today's work" data-version="{{ version }}">
+  {% if not questions %}{{ priority() }}{% endif %}
   {% if questions %}
     {% with task = questions[0], compact_reply = false %}{% include 'today_reply.html' %}{% endwith %}
     {% if questions|length > 1 %}
@@ -89,6 +100,7 @@
 
   {{ deadlines(due_today) }}
   {{ deadlines(overdue, true) }}
+  {% if questions %}{{ priority() }}{% endif %}
 
   {% if fresh %}
     {% if brief_changes %}
@@ -106,9 +118,9 @@
       </div>
     {% endif %}
     <div class="brief-controls" data-current-brief>
-      <details class="saved-brief" data-brief-id="{{ brief.task_id }}"{% if not focus_item and not questions %} open{% endif %}>
+      <details class="saved-brief" data-brief-id="{{ brief.task_id }}"{% if not lead %} open{% endif %}>
         <summary><span>Read briefing</span></summary>
-        <div class="artifact-markdown answer" role="region" aria-label="Today’s saved brief">{{ brief.response|assignment_markdown(brief.task_id)|safe }}</div>
+        <div class="artifact-markdown answer" role="region" aria-label="Today’s saved brief">{{ answer|safe }}</div>
         <a class="brief-record" href="{{ url_for('assignment', task_id=brief.task_id) }}">Open saved assignment ↗</a>
       </details>
       {{ review_button() }}

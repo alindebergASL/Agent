@@ -24,19 +24,29 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             status_code=status,
         )
 
-    def today_params(request):
-        """Carry only a local briefing ID and link position, never a return URL."""
-        if request.query_params.get("from") != "today":
-            return {}
-        params = {"from": "today"}
-        brief = request.query_params.get("brief", "")
-        citation = request.query_params.get("citation", "")
-        if re.fullmatch(r"[0-9a-f]{32}", brief) and re.fullmatch(r"[1-9][0-9]{0,5}", citation):
-            params.update(brief=brief, citation=citation)
-        return params
+    def reading_params(request):
+        """Carry only local IDs and the link position, never a return URL."""
+        query = request.query_params
+        origin = query.get("from")
+        citation = query.get("citation", "")
+        position = re.fullmatch(r"[1-9][0-9]{0,5}", citation)
+        if origin == "today":
+            brief = query.get("brief", "")
+            if position and re.fullmatch(r"[0-9a-f]{32}", brief):
+                params = {"from": "today", "brief": brief, "citation": citation}
+                if query.get("priority") == "1":
+                    params["priority"] = "1"
+                return params
+            return {"from": "today"}
+        if origin == "assignment" and position:
+            task, turn = query.get("task", ""), query.get("turn", "")
+            if (re.fullmatch(r"[0-9a-f]{32}", task) and re.fullmatch(r"[1-9][0-9]{0,18}", turn)
+                    and int(turn) < 2**63):
+                return {"from": "assignment", "task": task, "turn": turn, "citation": citation}
+        return {}
 
     def detail_url(request, route, item_id):
-        return request.url_for(route, item_id=item_id).include_query_params(**today_params(request))
+        return request.url_for(route, item_id=item_id).include_query_params(**reading_params(request))
 
     def detail_page(request, item_id, *, draft=None, conflict_draft=None, error=None, status=200):
         history = store.commitment_history(item_id)
@@ -47,14 +57,23 @@ def install_commitment_pages(app, store, templates, check_origin, check_size, wa
             row["due_day"] = date.fromisoformat(row["due_date"]) if row["due_date"] else None
         previous_due = next((row["due_date"] for row in reversed(history)
                              if row["due_date"] != item["due_date"]), None)
-        params = today_params(request)
-        anchor = "briefing"
-        if "citation" in params:
-            anchor += f"-{params['brief']}-{params['citation']}"
+        params = reading_params(request)
+        if params.get("from") == "assignment":
+            anchor = f"turn-{params['turn']}-citation-{params['citation']}"
+            back = request.url_for("assignment", task_id=params["task"]).replace(fragment=anchor)
+            label = "Back to assignment"
+        elif params:
+            anchor = "priority" if "priority" in params else "briefing"
+            if "citation" in params:
+                anchor += f"-{params['brief']}-{params['citation']}"
+            back = request.url_for("index").replace(fragment=anchor)
+            label = "Back to Today"
+        else:
+            back, label = request.url_for("commitments"), "My commitments"
         return templates.TemplateResponse(
             request=request, name="commitment.html",
             context={"item": item, "history": list(reversed(history)), "draft": item if draft is None else draft,
-                     "from_today": bool(params), "today_anchor": anchor,
+                     "reading": bool(params), "back_url": back, "back_label": label,
                      "edit_url": detail_url(request, "edit_commitment", item_id),
                      "previous_due": date.fromisoformat(previous_due) if previous_due else None,
                      "conflict_draft": conflict_draft, "error": error},

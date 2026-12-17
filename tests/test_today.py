@@ -235,7 +235,10 @@ class TodayTests(unittest.TestCase):
         self.assertIn("Approve the pilot plan · Marked done · Unconfirmed", assignments)
         self.assertIn("Marked done · Unconfirmed", rest)
         self.assertIn("Waiting on Morgan", rest)
-        urls = Links(card).hrefs
+        priority, deadline = card.split('data-focus-item=', 1)
+        self.assertIn('class="brief-priority" data-current-brief', priority)
+        self.assertEqual(Links(priority).hrefs, ["/commitments/1#revision-2"])
+        urls = Links(deadline).hrefs
         self.assertEqual([urlsplit(url).query for url in urls], ["from=today", "from=today"])
         self.assertEqual(urlsplit(urls[1]).fragment, "revision-2")
         detail = self.client.get(urls[0]).text
@@ -338,6 +341,35 @@ class TodayTests(unittest.TestCase):
         self.assertLess(history.index("Morning brief 2"), history.index("Morning brief 1"))
         self.assertLess(history.index("visit-2.txt"), history.index("visit-1.txt"))
         self.assertEqual(history.count("Track my promises."), 2)
+
+    def test_priority_quotes_the_saved_decision_before_the_distinct_calendar_deadline(self):
+        self.now = FIXED_NOW
+        self.store.save_commitment({"title": "Agenda", "owner": "Alex", "due_date": "2026-12-22"})
+        self.store.save_commitment({"title": "Launch review"})
+        task = self.store.start_commitment_review("morning")
+        self.assertEqual(self.store.claim(), task)
+        turn = self.store.get_run(task)["turn_id"]
+        self.store.record_commitment_review_read(task, turn, 2)
+        answer = ("**Start with [the launch review][step].** It supports the pilot.\n\n"
+                  "Then work on the agenda.\n\n[step]: /commitments/2#revision-1")
+        self.store.complete(task, answer, turn_id=turn)
+        with self.store._connection() as db:
+            db.execute("UPDATE turns SET created_at=? WHERE id=?", (FIXED_NOW.isoformat(), turn))
+        history = self.store.run_history(task)
+        page = self.home()
+        lead, calendar = page.split('class="priority-text">')[1].split('data-focus-item="1"', 1)
+        self.assertIn("It supports the pilot.", lead)
+        self.assertEqual(Links(lead).hrefs, ["/commitments/2#revision-1"])
+        self.assertNotIn("Then work on the agenda", lead)
+        self.assertIn("Next deadline", calendar)
+        self.assertIn("December 22", calendar)
+        self.assertIn("Then work on the agenda", calendar)
+        self.assertEqual(history, self.store.run_history(task))
+        self.store.save_commitment({"due_date": "2026-12-15"}, item_id=1, expected_revision=1)
+        page = self.home()
+        self.assertNotIn("brief-priority", page)
+        self.assertNotIn("It supports the pilot.", page)
+        self.assertIn("Last morning brief", page)
 
     def test_stale_brief_does_not_promote_the_most_recent_edit(self):
         self.store.save_commitment({"title": "Review Alder"})
