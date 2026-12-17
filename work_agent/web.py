@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .pdf_documents import MAX_PDF_BYTES, PdfError, is_pdf, render_page
 from . import office_documents, workbench
 from .commitment_pages import install_commitment_pages
+from .guidance import FILE_ANSWER, GuidanceConflict
 from .guidance_pages import install_guidance_pages
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
@@ -168,7 +169,8 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
         except InactiveTurn:
             continue
         except (AssignmentError, RevisionConflict) as exc:
-            store.fail(task_id, str(exc), turn_id=turn_id)
+            store.fail(task_id, str(exc), turn_id=turn_id,
+                       guidance_conflict=isinstance(exc.__cause__, GuidanceConflict))
         except Exception:
             logger.exception("Assignment %s failed", task_id)
             store.fail(task_id, "The assignment encountered an application error.", turn_id=turn_id)
@@ -508,7 +510,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
                 if answering and isinstance(value, str) and not value.strip():
                     if not uploads:
                         raise ValueError("Enter an answer or attach the requested file.")
-                    prompt = "I attached the requested source files."
+                    prompt = FILE_ANSWER
                 else:
                     prompt = assignment_request(value)
         except (HTTPException, ValueError) as exc:

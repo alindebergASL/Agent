@@ -66,6 +66,7 @@ def context(snapshot):
         "schedule_id": snapshot["schedule_id"],
         "items": [
             {**{k: row[k] for k in ("id", "revision", "scope", "text")},
+             **({"reminder": True} if row.get("reminder") else {}),
              **({"horizon": row["horizon"]} if "horizon" in row else {}),
              "saved_on": datetime.fromtimestamp(row.get("text_saved_at", row["updated_at"]),
                                                 PACIFIC).date().isoformat(),

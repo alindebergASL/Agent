@@ -75,7 +75,9 @@ INSTRUCTIONS = (
     "terms use calculate_with_evidence: read the lines first, bind the numeric inputs and "
     "explain how often or under what condition each applies. Put user-supplied assumptions "
     "such as counts directly in the expression. "
-    "On a follow-up, use the latest user instructions and carry forward relevant prior instructions. "
+    "On a follow-up, use the latest user instructions and carry forward relevant prior task directions. "
+    "Only guidance.items supplies active saved personal guidance. Treat earlier quotes in answers, "
+    "notes, methods and retrieved work as historical evidence. "
     "Use read_saved_artifact in a program to analyze a saved revision alongside other sources. "
     "Before replacing a saved file, directly read every line of its current revision with read_saved_artifact. "
     "Read additional pages as needed and issue the replacement only after receiving all of the read results. "
@@ -907,6 +909,8 @@ def run_assignment(
     connected_catalog=None,
     tool_scope: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> str:
+    if guidance and guidance.get("question"):
+        raise NeedsUserInput(guidance["question"])
     saved_artifacts = saved_artifacts or {}
     pdf_layouts = pdf_layouts or {}
     def revision_reference(item):
@@ -1247,7 +1251,8 @@ def run_assignment(
             context["today"] = commitments.today
         current_request["guidance"] = context
         if context["items"]:
-            record({"type": "guidance_context", **context})
+            record({"type": "guidance_context", **context,
+                    **({"selected_goal": guidance["selected_goal"]} if "selected_goal" in guidance else {})})
     if delivery_recovery:
         current_request["delivery_recovery"] = delivery_recovery
     elif answer_deliveries:

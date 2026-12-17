@@ -1,8 +1,11 @@
 """Direct user guidance, scoped to a person, a weekly responsibility, or one assignment."""
 
+import re
+
 from . import commitments, deliveries
 
 
+FILE_ANSWER = "I attached the requested source files."
 MAX_TEXT = 500
 MAX_ACTIVE = 20
 HORIZONS = ("short", "medium", "long")
@@ -26,6 +29,11 @@ CREATE TABLE IF NOT EXISTS staged_guidance (
     turn_id INTEGER NOT NULL REFERENCES turns(id), item_id INTEGER, expected_revision INTEGER,
     scope TEXT NOT NULL, excerpt TEXT NOT NULL, retire INTEGER NOT NULL, horizon TEXT,
     UNIQUE(turn_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS planning_reminders (
+    id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    PRIMARY KEY(id,revision),
+    FOREIGN KEY(id,revision) REFERENCES guidance_revisions(id,revision)
 );
 CREATE TABLE IF NOT EXISTS goal_revisions (
     id INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -60,17 +68,20 @@ def _items(db, where, args=(), *, links=None):
         details = ", c.revision AS linked_revision, c.title, c.status, c.owner, c.due_date"
         join = f"LEFT JOIN commitment_revisions c ON c.id=l.commitment_id AND c.revision={revision}"
     rows = db.execute(f"""
-        SELECT g.*, h.horizon, l.commitment_id {details}
+        SELECT g.*, r.id AS reminder, h.horizon, l.commitment_id {details}
         FROM guidance_revisions g LEFT JOIN goal_revisions h USING(id,revision)
+        LEFT JOIN planning_reminders r USING(id,revision)
         LEFT JOIN goal_links l USING(id,revision) {join}
         WHERE {where} ORDER BY g.id, g.revision, l.commitment_id""", args)
-    metadata = {"horizon", "commitment_id", "linked_revision", *commitments.FIELDS}
+    metadata = {"reminder", "horizon", "commitment_id", "linked_revision", *commitments.FIELDS}
     guidance_fields = [col[0] for col in rows.description if col[0] not in metadata]
     items = {}
     for row in rows:
         key = row["id"], row["revision"]
         if key not in items:
             item = {k: row[k] for k in guidance_fields}
+            if row["reminder"]:
+                item["reminder"] = True
             if row["horizon"]:
                 item.update(horizon=row["horizon"], commitment_ids=[])
                 if links:
@@ -111,31 +122,114 @@ def _text(value):
     return value.strip()
 
 
+# Recognize whole personal questions. A trailing subject ("in this report")
+# changes the question. Leave anything open-ended on the ordinary path.
+_PLANNING = re.compile(
+    r"(?:what (?:should|can|do) i (?:focus on|prioritize|tackle|do|work on)"
+    r"|what (?:needs|deserves|requires) my attention"
+    r"|(?:what are|review|show me|list|prioritize) (?:my|today['’]s) (?:personal )?(?:goals|priorities|commitments)"
+    r"|(?:help me )?plan my (?:day|week)|(?:my )?(?:morning brief(?:ing)?|commitment review|personal priority planning)"
+    r"|today['’]s goals)"
+    r"(?: first| next)?(?:(?: for)? (?:today|tomorrow|this (?:morning|week)))?"
+)
+_REFERENCE = re.compile(
+    r"\b(?P<action>use|apply|against|consider|change|update|edit|retire|remove|revise) "
+    r"(?P<owner>my (?:saved )?|(?:the )?saved |the )?(?P<label>[\w -]*?)\b(?:goal|objective)\b"
+    r"(?: *#(?P<number>[0-9]+))?"
+)
+_EDITS = {"change": "save", "update": "save", "edit": "save", "revise": "save",
+          "retire": "retire", "remove": "retire"}
+_CLARIFY = "Which saved goal should I use? Open Memory and reply with its number, such as goal #3."
+
+
+def _select(request, goals, previous):
+    """Return planning, an explicit ID, zero for clarification, or None for ordinary work."""
+    text = " ".join(request.casefold().split()).strip(" .?!").removeprefix("please ")
+    if _PLANNING.fullmatch(text):
+        return "planning"
+    if not re.search(r"\b(?:goals?|objectives?)\b", text):
+        return previous
+    if re.search(r"\b(?:ignore|exclude|without|not|don['’]t)\b", text):
+        return None
+    reply = re.fullmatch(r"(?:goal|objective) *#([0-9]+)", text)
+    ref = _REFERENCE.search(text)
+    if not reply and not ref:
+        return previous
+    if len(re.findall(r"\b(?:goal|objective)\b", text)) > 1:
+        return 0
+    number = reply[1] if reply else ref["number"]
+    if number:
+        return int(number) if len(number) <= 19 else 0
+    # A reference to a document's own objective is not a personal selection.
+    if ref["owner"] in (None, "the ") and ref["action"] != "retire":
+        return previous
+    # Require every descriptor word. Never rank partial matches.
+    words = set(re.findall(r"\w+", ref["label"]))
+    matches = [g["id"] for g in goals if words <= set(re.findall(r"\w+", g["text"].casefold()))]
+    return matches[0] if len(matches) == 1 else 0
+
+
+def _selection(db, task_id, turn_id, goals):
+    """Only human turns since the last new request can select personal context."""
+    turns = db.execute("""
+        SELECT t.id,COALESCE(w.request,t.request) AS request,t.kind,
+            (SELECT json_extract(payload,'$.selected_goal') FROM run_steps
+             WHERE task_id=t.task_id AND turn_id=t.id AND json_extract(payload,'$.type')='guidance_context') AS selected
+        FROM turns t LEFT JOIN evidence_waits e ON e.answer_turn_id=t.id
+        LEFT JOIN schedule_occurrences s ON s.task_id=t.task_id AND t.kind='initial'
+        LEFT JOIN weekly_schedules w ON w.id=s.schedule_id
+        WHERE t.task_id=? AND t.id BETWEEN (
+            SELECT MAX(id) FROM turns WHERE task_id=? AND id<=? AND kind IN ('initial','follow-up')
+        ) AND ? AND e.answer_turn_id IS NULL
+        ORDER BY t.id""", (task_id, task_id, turn_id, turn_id))
+    selection = None
+    for turn in turns:
+        if turn["id"] < turn_id and turn["selected"]:
+            # A continuation follows the same identity even after a rename.
+            selection = turn["selected"]
+        elif turn["kind"] != "continuation":
+            selection = _select(turn["request"], goals, selection)
+    return selection
+
+
 def context(db, task_id, turn_id):
     # Generated prompts can look exactly like instructions. Identify their origin
     # using durable turn metadata, both when offering the tool and at dispatch.
     turn = db.execute("""
-        SELECT origin.kind,s.schedule_id,w.watch_id,e.answer_turn_id,a.turn_id AS reassessment,
-               origin.id=t.id OR (origin.status='interrupted' AND origin.request=t.request) AS direct
+        SELECT origin.kind,origin.request,s.schedule_id,w.watch_id,e.answer_turn_id,a.turn_id AS reassessment,
+               origin.id=t.id OR (origin.status IN ('interrupted','failed') AND origin.request=t.request) AS direct
         FROM turns t JOIN turns origin ON origin.id=(
             SELECT MAX(id) FROM turns WHERE task_id=t.task_id AND id<=t.id AND kind!='continuation')
         LEFT JOIN schedule_occurrences s ON s.task_id=t.task_id
         LEFT JOIN watch_checks w ON w.task_id=t.task_id
         LEFT JOIN evidence_waits e ON e.answer_turn_id=origin.id
         LEFT JOIN watch_reassessments a ON a.turn_id=(
-            SELECT MAX(id) FROM turns WHERE task_id=t.task_id AND kind IN ('initial','follow-up'))
+            SELECT MAX(id) FROM turns WHERE task_id=t.task_id AND id<=t.id AND kind IN ('initial','follow-up'))
         WHERE t.task_id=? AND t.id=?""", (task_id, turn_id)).fetchone()
     schedule = turn["schedule_id"]
     if turn["watch_id"] or turn["reassessment"]:
         return {"items": [], "schedule_id": schedule, "can_stage": False}
     # Continue can retry a human turn lost on restart. Recoveries and evidence
     # answers stay automatic even if the user later presses Continue on them.
-    can_stage = (bool(turn["direct"]) and not turn["answer_turn_id"]
+    review = commitments.review_kind(db, task_id, turn_id)
+    can_stage = (bool(turn["direct"]) and turn["request"] != FILE_ANSWER and not turn["answer_turn_id"]
                  and not (turn["kind"] == "initial" and schedule)
-                 and not commitments.review_kind(db, task_id, turn_id)
+                 and not review
                  and not deliveries.is_recovery(db, turn_id))
     items = _items(db, _LATEST + """ AND retired=0 AND
         (scope='personal' OR task_id=? OR schedule_id=?)""", (task_id, schedule))
+    frame = {"schedule_id": schedule, "can_stage": can_stage}
+    if not review:
+        goals = [item for item in items if item.get("horizon")]
+        selection = _selection(db, task_id, turn_id, goals)
+        if selection != "planning":
+            if selection is not None:
+                if any(g["id"] == selection for g in goals):
+                    frame["selected_goal"] = selection
+                else:
+                    frame["question"] = _CLARIFY
+            items = [item for item in items if not item.get("reminder") and
+                     (not item.get("horizon") or item["id"] == selection)]
     # Linking a commitment next week must not renew "this week". Keep the
     # revision date for history and anchor relative words to the last text edit.
     for row in items:
@@ -147,7 +241,7 @@ def context(db, task_id, turn_id):
                 (row["id"], row["id"], row["revision"], row["text"])).fetchone()
             if written and written[0] != row["updated_at"]:
                 row["text_saved_at"] = written[0]
-    return {"items": items, "schedule_id": schedule, "can_stage": can_stage}
+    return {**frame, "items": items}
 
 
 def _existing(db, item_id, expected_revision, retire):
@@ -221,7 +315,14 @@ def write(db, item_id, expected_revision, text, retire, *, scope=None, task_id=N
         else:
             scope = "personal"
     text = current["text"] if retire else _text(text)
-    horizon, commitment_ids, changed = _goal(current, scope, retire, horizon, commitment_ids)
+    was_reminder = bool(current and current.get("reminder"))
+    reminder = was_reminder if horizon is None else horizon == "reminder"
+    if reminder and scope != "personal":
+        raise ValueError("Only personal guidance can be a planning reminder.")
+    horizon, commitment_ids, changed = _goal(current, scope, retire, "" if reminder else horizon, commitment_ids)
+    changed |= reminder != was_reminder
+    if retire and changed:
+        raise ValueError("Retire guidance without changing its type.")
     _check_scope(db, scope, task_id, schedule_id, item_id, text, retire, goal_changed=changed)
     if item_id is None:
         item_id = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM guidance_revisions").fetchone()[0]
@@ -231,6 +332,8 @@ def write(db, item_id, expected_revision, text, retire, *, scope=None, task_id=N
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (item_id, revision, text, retire, scope, task_id, schedule_id,
          source_task_id, source_turn_id, excerpt))
+    if reminder:
+        db.execute("INSERT INTO planning_reminders VALUES(?,?)", (item_id, revision))
     if horizon:
         db.execute("INSERT INTO goal_revisions VALUES(?,?,?)", (item_id, revision, horizon))
         for linked in commitment_ids:
@@ -247,8 +350,10 @@ def publish(db, task_id, turn_id, snapshot):
     if snapshot is None and not drafts:
         return
     current = context(db, task_id, turn_id)
-    if snapshot is not None and current["items"] != snapshot["items"]:
-        raise GuidanceConflict("Guidance changed while this turn was running. Review it and retry.")
+    targets = {d["item_id"] for d in drafts if d["item_id"] is not None}
+    if ((snapshot is not None and current["items"] != snapshot["items"])
+            or not targets.issubset(i["id"] for i in current["items"])):
+        raise GuidanceConflict("Guidance changed while this turn was running. Review Memory and retry with current guidance.")
     for draft in drafts:
         scope = draft["scope"]
         try:
@@ -294,7 +399,13 @@ class GuidanceStore:
             retire = action == "retire"
             if horizon is not None and (retire or horizon not in HORIZONS):
                 raise ValueError("Only a personal save may set a short, medium or long goal horizon.")
+            if item_id is not None and not any(row["id"] == item_id for row in frame["items"]):
+                raise ValueError("Choose guidance available for this request.")
             current = _existing(db, item_id, expected_revision, retire)
+            if current and (current.get("horizon") or current.get("reminder")):
+                ref = _REFERENCE.search(" ".join(request.casefold().split()))
+                if frame.get("selected_goal") != item_id or not ref or _EDITS.get(ref["action"]) != action:
+                    raise ValueError("Explicitly request a change to this goal or edit it in Memory.")
             _, _, changed = _goal(current, scope, retire, horizon, None)
             _check_scope(db, scope, task_id if scope == "assignment" else None,
                          frame["schedule_id"] if scope == "responsibility" else None,

@@ -12,7 +12,7 @@ Expand a goal's linked steps to open their current revisions. **Change history**
 
 The morning brief and attention review lead with the current priority, even when the latest change concerns another task. A manually closed step stays marked done on later reviews. The status alone cannot establish that a decision was made or a delivery arrived.
 
-Reviews can use goal links to explain priorities and propose a next step. They cannot create or change commitments. Ordinary personal guidance still applies across assignments. The additional planning information about linked commitments is supplied on reviews only. Keep private details out of personal guidance. See [standing guidance](standing-guidance.md) for scope and retirement.
+Reviews can use goal links to explain priorities and propose a next step. They cannot create or change commitments. Preferences and general priorities apply across assignments. Personal planning includes active goals and planning reminders. For other work, identify the goal explicitly, for example “Use goal #3 to review this plan.” Find the number in **Memory**. Select **Planning reminder only** for a reminder without a time horizon. The additional planning information about linked commitments is supplied on reviews only. Keep private details out of personal guidance. See [standing guidance](standing-guidance.md) for scope and retirement.
 
 ## Same-day canary
 

@@ -788,6 +788,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             latest = task["turns"][-1]
             task["deliveries"] = deliveries.files(connection, latest["id"])
             task["evidence_wait"] = evidence_waits.for_turn(connection, latest["id"])
+            task["can_retry_guidance"] = self._retry_guidance(connection, latest)
             task["can_retry_evidence_answer"] = evidence_waits.can_retry(connection, task_id, latest)
             task["events"] = [
                 event["message"]
@@ -956,11 +957,18 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             self._discard_drafts(connection, turn["id"])
             return self._queue_turn(connection, task_id, request, "correction")
 
+    @staticmethod
+    def _retry_guidance(db, turn):
+        return turn["status"] == "failed" and db.execute("""
+            SELECT 1 FROM run_steps WHERE turn_id=? AND json_extract(payload,'$.type')='guidance_conflict'
+            """, (turn["id"],)).fetchone() is not None
+
     def continue_turn(self, task_id: str, expected_turn_id: int) -> int:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = self._expected_turn(connection, task_id, expected_turn_id)
-            if turn["status"] != "interrupted" and not evidence_waits.can_retry(connection, task_id, turn):
+            if (turn["status"] != "interrupted" and not self._retry_guidance(connection, turn)
+                    and not evidence_waits.can_retry(connection, task_id, turn)):
                 raise ValueError("Only an interrupted turn or failed evidence answer can be continued.")
             return self._queue_turn(connection, task_id, turn["request"], "continuation")
 
@@ -1468,7 +1476,8 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "UPDATE tasks SET status = 'completed', response = ? WHERE id = ?", (response, task_id)
             )
 
-    def fail(self, task_id: str, message: str, *, turn_id: int | None = None) -> None:
+    def fail(self, task_id: str, message: str, *, turn_id: int | None = None,
+             guidance_conflict: bool = False) -> None:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -1476,6 +1485,9 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             except InactiveTurn:
                 return
             self._discard_drafts(connection, active)
+            if guidance_conflict:
+                connection.execute("INSERT INTO run_steps(task_id,turn_id,payload) VALUES(?,?,?)",
+                                   (task_id, active, json.dumps({"type": "guidance_conflict"})))
             # Recovery errors keep the outstanding manifest available to Continue.
             status = "interrupted" if deliveries.is_recovery(connection, active) else "failed"
             connection.execute("UPDATE turns SET status=?, error=? WHERE id=?", (status, message, active))

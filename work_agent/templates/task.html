@@ -134,7 +134,7 @@
   </form>
 </section>
 {% endif %}
-{% if task.status in ("queued", "running", "interrupted", "waiting") or task.can_retry_evidence_answer or control_error %}
+{% if task.status in ("queued", "running", "interrupted", "waiting") or task.can_retry_guidance or task.can_retry_evidence_answer or control_error %}
 <section id="turn-controls" class="panel">
   <h2>Turn controls</h2>
   {% if control_error %}<p class="notice" role="alert">{{ control_error }}</p>{% endif %}
@@ -152,10 +152,10 @@
     <button type="submit"{% if not follow_up_enabled or task.status != "running" %} disabled{% endif %}>Send correction</button>
   </form>
   {% endif %}
-  {% if task.status == "interrupted" or task.can_retry_evidence_answer %}
+  {% if task.status == "interrupted" or task.can_retry_guidance or task.can_retry_evidence_answer %}
   <form action="{{ url_for('continue_turn', task_id=task.id) }}" method="post">
     <input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">
-    <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>Continue</button>
+    <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>{{ 'Retry with current guidance' if task.can_retry_guidance else 'Continue' }}</button>
   </form>
   {% endif %}
 </section>

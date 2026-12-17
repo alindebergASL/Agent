@@ -6,13 +6,21 @@ Use **Run now** on an isolated instance. The scripted tests also advance the app
 
 | Where you give the instruction | Where it can affect work |
 | --- | --- |
-| A personal preference, goal or priority stated in your own request, or entered on **Memory** | Ordinary assignments, weekly runs and both commitment reviews in this single-user workspace |
+| A preference or general priority, such as using metric units | Ordinary work, weekly runs and personal planning |
+| A short-, medium- or long-term goal | Personal planning, both commitment reviews and work where you explicitly select that goal |
+| A planning reminder | Personal planning and both commitment reviews |
 | A change for this and future editions, given on a weekly assignment | This responsibility, identified by its schedule ID. A new schedule with identical wording starts independently. |
 | An explicit exception for this assignment or edition | Only that assignment, including its own follow-ups |
 
 Look for **Saved to memory** on the completed turn. Follow the revision to inspect its source, edit it or retire it. **Memory available to Agent** shows the revisions provided for a turn. An answer or file is the evidence of whether the model used them well. **Weekly responsibility** shows the original request with any standing changes.
 
-Agent gets active personal guidance even on unrelated assignments. Keep secrets out and use project notes for source-backed project facts. The model decides which of your statements are instructions, their scope and how to apply them. The app checks the quoted words against your current request. A matching quote alone cannot establish intent. Use **Memory** to correct mistakes. Each scope accepts up to 20 active instructions of 500 characters each.
+Ask “What should I focus on?” for personal planning. “What should I focus on in this report?” limits the question to the report. A planning question in chat leaves the shared review window unchanged. Use the morning brief or commitment review for linked steps and changes since the last review.
+
+To bring one goal into an assignment, say “Use my saved expansion goal” or “Use goal #3” with the number on **Memory**. Agent checks the words you give against the active goal text. If more than one goal fits or none does, reply with the number or ask to proceed without goals. Use “Change goal #3 to …” or “Retire goal #3” for an edit. Restate an edit in full if asked to clarify. A correction, answer or retry can continue the same selection. Repeat the selection for a new follow-up. Filenames, linked commitments and matching topics never establish a customer relationship.
+
+Entries saved without a horizon have historically applied to all work. For a private reminder, open the entry in **Memory**, clear any goal links, choose **Planning reminder only** and save. This keeps the wording and previous revisions. It does not add a goal card or schedule a notification. Earlier answers, files, notes and methods may still quote old wording. Their contents are historical sources.
+
+Keep secrets out and use project notes for source-backed project facts. The model decides which of your statements are instructions, their scope and how to apply them. The app checks the quoted words against your current request. A matching quote alone cannot establish intent. Use **Memory** to correct mistakes. Each scope accepts up to 20 active instructions of 500 characters each.
 
 The model receives the saved date to interpret time limits. For automatic isolation use an assignment or edition. Personal and recurring entries stay available until replaced or retired. Retirement preserves audit history, including earlier conversations. Guidance cannot change the schedule, required files or permissions. Watches and finding reassessments run without personal guidance.
 
@@ -25,7 +33,7 @@ export WORK_AGENT_PORT=8051
 export OPENAI_MODEL=gpt-6.2-sol
 trial=(docker compose -p "agent-guidance-$(date -u +%Y%m%d%H%M%S)" -f compose.yaml -f compose.workbench.yaml)
 "${trial[@]}" build app
-"${trial[@]}" run --rm --no-deps app python -m unittest discover -s tests -p 'test_guidance*.py' -v
+"${trial[@]}" run --rm --no-deps app python -m unittest tests.test_selective_memory tests.test_guidance_storage tests.test_guidance_journeys tests.test_goal_storage tests.test_goal_workflow -v
 "${trial[@]}" run --rm --no-deps app python -m unittest discover -s tests -v
 "${trial[@]}" up -d --no-build --pull never app
 "${trial[@]}" ps
@@ -76,4 +84,6 @@ Capture the first attempt before offering any hint. Record the tested commit, im
 
 The worker records a guidance snapshot and sends the current text, dates, revision links and scopes to the model. Commitment reviews still have only `read_commitments`. Generated weekly prompts, automatic evidence answers and missing-file recovery cannot save instructions. **Continue** can retry an interrupted typed request.
 
-The app publishes staged guidance in the transaction that completes a turn. Stop, correction, failure and pauses discard drafts. A request for clarification may require restating the instruction in the answer. If you edit visible guidance during generation, the app rejects the stale result and leaves the brief's review position unchanged. Run the review again to use the new guidance.
+The app publishes staged guidance in the transaction that completes a turn. Stop, correction, failure and pauses discard drafts. A request for clarification may require restating the instruction in the answer. If you edit visible guidance during generation, the app rejects the stale result and leaves the brief's review position unchanged. Choose **Retry with current guidance** on the failed assignment. The original files and request stay in place, and the failed attempt remains in history. Only a deliberate retry starts another attempt. An edit to a goal excluded from a document review can still make an earlier morning brief stale without blocking that document.
+
+The worker compares the full applicable set again at publication, even when it started empty. A fresh ordinary request with no applicable items and no schedule has no guidance block, including its Pacific date. A standing preference keeps that block and the recall instructions present. This is the same behavior as an empty workspace when the only saved goal is excluded.
