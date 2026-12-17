@@ -20,6 +20,10 @@ AMBIGUOUS = "Use my saved outreach goal."
 FILE = {"files": ("rates.txt", b"Shipping rate is 20.")}
 
 
+def receipt(turn):
+    return [item for step in turn["steps"] if step["type"] == "guidance_context" for item in step["items"]]
+
+
 class Recorder:
     def __init__(self):
         self.inputs = []
@@ -61,7 +65,7 @@ class GoalContinuityTests(unittest.TestCase):
         self.fail("Worker timed out")
 
     def test_correction_replaces_scope_and_discards_pending_edit(self):
-        retire = "Retire goal #1."
+        retire = "Retire my saved goal #1."
         edit = call("edit", "stage_guidance", scope="personal", item_id=1, expected_revision=1,
                     action="retire", excerpt=retire)
         with self.app() as client:
@@ -94,8 +98,7 @@ class GoalContinuityTests(unittest.TestCase):
                     self.assertIsNone(old["response"])
                     self.assertEqual(self.model.inputs[-1]["uploaded_files"], ["rates.txt"])
                     self.assertEqual(self.model.ids(), final)
-                    self.assertEqual([i["id"] for step in new["steps"] if step["type"] == "guidance_context"
-                                      for i in step["items"]], final)
+                    self.assertEqual([i["id"] for i in receipt(new)], final)
                     self.assertEqual(len(self.store.guidance_history(1)), 1)
 
     def test_interrupted_correction_restarts_with_corrected_scope(self):
@@ -184,3 +187,81 @@ class GoalContinuityTests(unittest.TestCase):
             self.post(client, "1", path + "/answer", turn_id=quantity["id"])
             self.turns(client, path)
             self.assertEqual(self.model.ids(), [2])
+
+    def test_ordinary_answers_can_keep_switch_or_withdraw_goal_scope(self):
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Use metric units.")
+        use = "Use goal #1 to estimate freight costs."
+        with self.app() as client:
+            for request, reply, expected in (
+                (use, "2", [1, 3]),
+                (use, "Use goal #2 instead.", [2, 3]),
+                (use, "Proceed without goals.", [3]),
+                (PERSONAL, "Please proceed without goals.", [3]),
+            ):
+                with self.subTest(request=request, reply=reply):
+                    self.model.responses = iter([call("ask", "request_user_input", question="How many crates?")])
+                    path = self.post(client, request)
+                    turn, = self.turns(client, path, "waiting")
+                    self.assertEqual(self.model.ids(), [1, 2, 3] if request == PERSONAL else [1, 3])
+                    self.post(client, reply, path + "/answer", turn_id=turn["id"])
+                    _, result = self.turns(client, path)
+                    self.assertEqual(self.model.ids(), expected)
+                    self.assertEqual([item["id"] for item in receipt(result)], expected)
+
+    def test_withdrawal_with_quantity_survives_file_restart_and_publication_retry(self):
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Use metric units.")
+
+        def change_preference():
+            self.store.edit_guidance(item_id=3, expected_revision=1, text="Use kilograms.")
+            return answer("Stale estimate.")
+
+        self.model.responses = iter([call("ask", "request_user_input", question="How many crates?"),
+                                     call("file", "request_user_input", question="Attach freight rates."),
+                                     change_preference])
+        reply = "37 crates. Ignore my saved goals."
+        with self.app() as client:
+            path = self.post(client, "Use goal #1 to estimate freight costs.")
+            turn, = self.turns(client, path, "waiting")
+            self.post(client, reply, path + "/answer", turn_id=turn["id"])
+            waiting = self.turns(client, path, "waiting")[-1]
+            self.assertEqual(self.model.inputs[-1]["request"], reply)
+        with self.app() as client:
+            self.post(client, "", path + "/answer", turn_id=waiting["id"], files=FILE)
+            failed = self.turns(client, path, "failed")[-1]
+            self.assertIsNone(failed["response"])
+            result = client.post(path + "/continue", data={"turn_id": failed["id"]}, follow_redirects=False)
+            self.assertEqual(result.status_code, 303)
+            turns = self.turns(client, path)
+            self.assertEqual(self.model.inputs[-1]["uploaded_files"], ["rates.txt"])
+            expected = [[(1, 1), (3, 1)], [(3, 1)], [(3, 1)], [(3, 2)]]
+            for req, turn, revisions in zip(self.model.inputs, turns, expected, strict=True):
+                self.assertEqual(req["guidance"]["items"], receipt(turn))
+                self.assertEqual([(i["id"], i["revision"]) for i in receipt(turn)], revisions)
+
+    def test_file_after_restart_reconfirms_replaced_goal_but_keeps_link_only_edit(self):
+        pending = []
+        with self.app() as client:
+            for request, goal in (("Use goal #1.", 1), ("Use my Rowan outreach goal.", 1), ("Use goal #2.", 2)):
+                self.model.responses = iter([call("file", "request_user_input", question="Attach the rates.")])
+                path = self.post(client, request)
+                turn, = self.turns(client, path, "waiting")
+                self.assertEqual(self.model.ids(), [goal])
+                pending.append((path, turn, goal))
+        self.store.edit_guidance(item_id=1, expected_revision=1, text="Send filings to Cobalt.")
+        linked = self.store.save_commitment({"title": "Send Delmar an estimate"})
+        self.store.edit_guidance(item_id=2, expected_revision=1, text="Delmar outreach.",
+                                 commitment_ids=[linked["id"]])
+        with self.app() as client:
+            for path, turn, goal in pending:
+                with self.subTest(request=turn["request"]):
+                    self.model.inputs.clear()
+                    self.post(client, "", path + "/answer", turn_id=turn["id"], files=FILE)
+                    if goal == 1:
+                        _, paused = self.turns(client, path, "waiting")
+                        self.assertFalse(self.model.inputs)
+                        self.assertFalse(receipt(paused))
+                        self.post(client, "1", path + "/answer", turn_id=paused["id"])
+                    self.turns(client, path)
+                    item, = self.model.inputs[-1]["guidance"]["items"]
+                    self.assertEqual((item["id"], item["revision"]), (goal, 2))
+                    self.assertEqual(self.model.inputs[-1]["uploaded_files"], ["rates.txt"])

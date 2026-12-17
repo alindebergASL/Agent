@@ -78,7 +78,7 @@ def context(snapshot):
 
 def dispatch(call, stage):
     if stage is None or (call.get("caller") or {}).get("type") == "program":
-        return {"error": "Guidance changes require a direct call on a user request."}
+        return {"error": "Guidance changes require a direct call and a verbatim, authorized instruction."}
     try:
         fields = json.loads(call.get("arguments", ""))
         required = {"action", "scope", "item_id", "expected_revision", "excerpt"}

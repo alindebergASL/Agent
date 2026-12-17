@@ -191,11 +191,11 @@ class GoalStorageTests(unittest.TestCase):
         self.assertEqual(self.store.guidance_history(1)[-1]["commitment_ids"], [1])
 
     def test_legacy_upgrade_keeps_shape_and_metadata_only_edits_invalidate_stale_turns(self):
-        text = "Ship a pilot."
+        text = "My short-term goal is to ship a pilot."
         self.edit(text)
         baseline = self.store.list_guidance()
-        self.start("A pending instruction.")
-        self.stage("A pending instruction.")
+        self.start("Prefer brief answers.")
+        self.stage("Prefer brief answers.")
         with self.store._connection() as db:
             db.execute("DROP TABLE goal_links")
             db.execute("DROP TABLE goal_revisions")
@@ -207,7 +207,7 @@ class GoalStorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM staged_guidance").fetchone()[0], 0)
         with self.assertRaises(InactiveTurn):
             self.store.complete(self.task, "Stale.", turn_id=self.turn)
-        snapshot = self.start(text)
+        snapshot = self.start("Change preference #1 to " + text)
         self.stage(text, 1, horizon="short")
         self.edit(text, 1, horizon="long")
         with self.assertRaises(RevisionConflict):
@@ -218,7 +218,12 @@ class GoalStorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.stage(text, 2, horizon="medium")
         self.store.stop_turn(self.task, self.turn)
-        self.start("Update goal #1. " + text)
-        self.stage(text, 2, horizon="medium")
+        self.start("Update goal #1. Ship a pilot.")
+        with self.assertRaises(ValueError):
+            self.stage("Ship a pilot.", 2, horizon="medium")
+        self.store.stop_turn(self.task, self.turn)
+        updated = "My medium-term goal is to ship a pilot."
+        self.start("Update goal #1 to " + updated)
+        self.stage(updated, 2, horizon="medium")
         self.store.complete(self.task, "Changed.")
         self.assertEqual(self.active()[0]["horizon"], "medium")

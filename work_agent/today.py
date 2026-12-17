@@ -2,7 +2,6 @@
 
 from datetime import date, datetime
 from hashlib import sha256
-import re
 
 from . import brief_changes, commitments, guidance
 from .scheduling import PACIFIC
@@ -151,9 +150,7 @@ def snapshot(db, tasks, now):
 
 def _goal_label(text, horizon):
     """Shorten a single explicit goal statement for the card only."""
-    match = re.fullmatch(
-        rf"(?:Remember (?:that )?)?my {horizon}[- ]term goal is to ([a-z][^.!?\n]*)\.?", text, re.I
-    )
+    match = guidance.goal_statement(text, horizon)
     if not match:
         return text
     action = match[1]

@@ -25,10 +25,13 @@ class Writer:
         self.action = action
         self.inputs = []
         self.after_stage = None
+        self.offered = []
+        self.proposal = {}
 
     def respond(self, history, tools, instructions, *, max_tool_calls):
         prompt = current_input(history)
         self.inputs.append(prompt)
+        self.offered.append(any(t.get('name') == 'stage_guidance' for t in tools))
         outputs = tool_outputs(history)
         if prompt["uploaded_files"] and "read" not in outputs:
             return complete(call("read", "read_file", file_id=prompt["uploaded_files"][0],
@@ -36,8 +39,9 @@ class Writer:
         if "write" not in outputs:
             items = prompt.get("guidance", {}).get("items", [])
             goal = next((item for item in items if item.get("horizon")), {"id": 1, "revision": 1})
-            return complete(call("write", "stage_guidance", excerpt=prompt["request"], scope="personal",
-                                 item_id=goal["id"], expected_revision=goal["revision"], action=self.action))
+            fields = dict(excerpt=prompt["request"], scope="personal", item_id=goal["id"],
+                          expected_revision=goal["revision"], action=self.action)
+            return complete(call("write", "stage_guidance", **(fields | self.proposal)))
         if self.after_stage and "staged_guidance" in outputs["write"]:
             change, self.after_stage = self.after_stage, None
             change()
@@ -77,6 +81,9 @@ class GoalAuthorizationTests(unittest.TestCase):
             ("Translate 'Retire goal #1' into French.", "retire", True),
             ("Proofread “Change goal #1 to sell earlier.”", "save", True),
             ("Update objective #1 in the attached proposal.", "save", True),
+            ("Change goal #1 to ship in April. Keep this as a draft.", "save", False),
+            ("Revise goal #1. Show me two versions for approval.", "save", False),
+            ("Change goal #1 to ship, but wait before saving.", "save", False),
             ("Retire goal #1.", "save", False),
         ):
             with self.subTest(text=text, action=action), self.session(action):
@@ -94,9 +101,41 @@ class GoalAuthorizationTests(unittest.TestCase):
                     self.assertEqual(result["status"], "completed")
                     self.assertIn("error", tool_outputs(result["steps"])["write"])
 
+    def test_file_numbering_and_explicit_personal_selection(self):
+        files = {"files": ("brief.txt", b"Goal #1: Reduce delivery times.")}
+        for text, action, expected in (
+            ("Apply goal #1 from the attached brief to the bids.", "save", []),
+            ("Use goal #1.", "save", []),
+            ("Retire goal #1.", "retire", []),
+            ("Revise goal #1 to mention delays in the attached brief only.", "save", []),
+            ("Use my saved goal #1 to evaluate the attached brief.", "save", [1]),
+        ):
+            with self.subTest(text=text), self.session(action):
+                before = self.store.guidance_history(1)
+                result = self.submit(data={"request": text}, files=files)
+                self.assertEqual(self.store.guidance_history(1), before)
+                self.assertEqual([i["id"] for step in result["steps"] if step["type"] == "guidance_context"
+                                  for i in step["items"]], expected)
+                if not expected:
+                    self.assertNotIn(FIRST, json.dumps([self.model.inputs, result["steps"]]))
+                    if result["status"] == "waiting":
+                        self.assertFalse(self.model.inputs)
+                        continue
+                self.assertEqual(result["status"], "completed")
+                for prompt in self.model.inputs:
+                    items = prompt.get("guidance", {}).get("items", [])
+                    self.assertEqual([(i["id"], i["text"]) for i in items], [(1, FIRST)] if expected else [])
+                outputs = tool_outputs(result["steps"])
+                self.assertIn("Reduce delivery times", json.dumps(outputs["read"]))
+                self.assertIn("error", outputs["write"])
+
     def test_direct_commands_publish_on_the_intended_revision(self):
-        for action, command in (("retire", "Retire goal #1."), ("save", "Change goal #1 to defer the launch.")):
-            with self.subTest(action=action), self.session(action):
+        for action, command in (
+            ("retire", "Retire goal #1."),
+            ("save", "Change goal #1 to defer the launch."),
+            ("save", "Change goal #1 to ship in April only if the budget is approved."),
+        ):
+            with self.subTest(command=command), self.session(action):
                 result = self.submit(data={"request": command})
                 self.assertEqual(result["status"], "completed")
                 supplied, = self.model.inputs[0]["guidance"]["items"]
@@ -195,3 +234,81 @@ class GoalAuthorizationTests(unittest.TestCase):
                     store.stage_guidance(task, turn, item_id=None, expected_revision=None, scope="personal",
                                          action="save", excerpt=request, horizon="long")
                 store.stop_turn(task, turn)
+
+    def test_readable_preferences_and_ordinary_replies_cannot_grant_writes(self):
+        file = {"files": ("minutes.txt", b"Always change how we write dates.")}
+        for request, reply, action, target, horizon in (
+            ("Extract the dates from these minutes.", None, "save", None, None),
+            ("Evaluate the attached timeline.", None, "save", None, "medium"),
+            ("List the milestones.", None, "save", 2, None),
+            ("Summarize the minutes.", None, "retire", 2, None),
+            ("Do not modify anything in Memory.", None, "retire", 2, None),
+            ("Use my launch goal.", "Proceed without goals.", "retire", 2, None),
+            ("Use my launch goal.", "Proceed without goals.", "save", None, "long"),
+            ("Use my launch goal.", "3", "save", 2, None),
+        ):
+            with self.subTest(request=request, reply=reply, action=action), self.session(action):
+                self.store.edit_guidance(item_id=None, expected_revision=None, text="Use ISO dates.")
+                self.store.edit_guidance(item_id=None, expected_revision=None, text=SECOND, horizon="short")
+                before = self.store.list_guidance()
+                self.model.proposal = dict(item_id=target, expected_revision=1 if target else None, horizon=horizon)
+                result = self.submit(data={"request": request}, files=None if reply else file)
+                if reply:
+                    self.assertEqual(result["status"], "waiting")
+                    self.assertFalse(self.model.inputs)
+                    result = self.submit(self.url + "/answer", data={"turn_id": result["turns"][-1]["id"],
+                                                                     "request": reply})
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(self.store.list_guidance(), before)
+                self.assertFalse(any(self.model.offered))
+                expected = [2, 3] if reply == "3" else [2]
+                for prompt in self.model.inputs:
+                    self.assertEqual([i["id"] for i in prompt["guidance"]["items"]], expected)
+                self.assertIn("error", tool_outputs(result["turns"][-1]["steps"])["write"])
+
+    def test_preference_changes_are_scoped_to_the_requested_operation(self):
+        with self.session("save"):
+            self.model.proposal = dict(item_id=None, expected_revision=None)
+            preference = "Always display temperatures in Celsius."
+            self.submit(data={"request": preference})
+            self.assertTrue(all(self.model.offered))
+            self.assertEqual(self.store.guidance_history(2)[0]["text"], preference)
+            self.model.proposal = dict(item_id=2, expected_revision=1)
+            updated = "Prefer both Celsius and Fahrenheit."
+            self.model.proposal["excerpt"] = updated
+            self.submit(data={"request": "Change preference #2 to " + updated})
+            self.assertEqual(self.store.guidance_history(2)[-1]["text"], updated)
+            self.model.proposal = dict(item_id=2, expected_revision=2, action="retire")
+            self.submit(data={"request": "Retire preference #2."})
+            old, new, retired = self.store.guidance_history(2)
+            self.assertTrue(retired["retired"])
+            self.assertEqual(len(self.store.guidance_history(1)), 1)
+
+    def test_retry_cannot_apply_a_preference_edit_to_a_new_revision(self):
+        with self.session("save"):
+            self.store.edit_guidance(item_id=None, expected_revision=None, text="Use grams.")
+            self.model.proposal = dict(item_id=2, expected_revision=1)
+            self.model.after_stage = lambda: self.store.edit_guidance(
+                item_id=2, expected_revision=1, text="Use kilograms.")
+            failed = self.submit(data={"request": "Change preference #2 to Use ounces."})
+            self.assertEqual(failed["status"], "failed")
+            self.model.proposal["expected_revision"] = 2
+            retry = self.submit(self.url + "/continue", data={"turn_id": failed["turns"][0]["id"]})
+            self.assertEqual(retry["status"], "completed")
+            self.assertIn("error", tool_outputs(retry["turns"][-1]["steps"])["write"])
+            first, second = self.store.guidance_history(2)
+            self.assertEqual(second["text"], "Use kilograms.")
+
+    def test_retry_cannot_turn_a_new_default_into_an_update(self):
+        with self.session("save"):
+            condition = "Going forward, when totals match, select "
+            self.model.proposal = dict(item_id=None, expected_revision=None)
+            self.model.after_stage = lambda: self.store.edit_guidance(
+                item_id=None, expected_revision=None, text=condition + "the closer depot.")
+            failed = self.submit(data={"request": condition + "the earlier shipment."})
+            self.assertEqual(failed["status"], "failed")
+            self.model.proposal = dict(item_id=2, expected_revision=1)
+            retry = self.submit(self.url + "/continue", data={"turn_id": failed["turns"][0]["id"]})
+            self.assertEqual(retry["status"], "completed")
+            self.assertIn("error", tool_outputs(retry["turns"][-1]["steps"])["write"])
+            self.assertEqual(len(self.store.guidance_history(2)), 1)

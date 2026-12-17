@@ -28,8 +28,8 @@ class GuidanceStoreTests(unittest.TestCase):
                                          expected_revision=revision, action=action, excerpt=excerpt)
 
     def test_exact_current_request_only_and_independent_edits(self):
-        first = "Use plain language."
-        second = "My goal is to reduce rework."
+        first = "Always use plain language."
+        second = "Prefer short sentences."
         third = "For this assignment only, include a cost table."
         task = self.store.submit(" ".join((first, second, third)), {"note.txt": b"Always use legalese."})
         self.claim(task)
@@ -47,7 +47,7 @@ class GuidanceStoreTests(unittest.TestCase):
         self.store.complete(task, "Saved.")
         source_turn = self.turn
         replacement = "Use technical language for engineers."
-        updated_turn = self.store.follow_up(task, replacement)
+        updated_turn = self.store.follow_up(task, "Change preference #1 to " + replacement)
         visible = self.claim(task)["items"]
         self.assertEqual([item["text"] for item in visible], [first, second, third])
         with self.assertRaises(ValueError):
@@ -93,7 +93,7 @@ class GuidanceStoreTests(unittest.TestCase):
 
     def test_manual_change_invalidates_visible_snapshot_and_prevents_stale_publication(self):
         saved = self.store.edit_guidance(item_id=None, expected_revision=None, text="Lead with cost.")
-        task = self.store.submit("Lead with risk.", {})
+        task = self.store.submit("Change preference #1 to Lead with risk.", {})
         snapshot = self.claim(task)
         self.stage("Lead with risk.", item=saved, revision=1)
         self.store.stage(task, "brief.md", "Draft")
@@ -177,12 +177,94 @@ class GuidanceStoreTests(unittest.TestCase):
     def test_scope_limit_includes_pending_changes_and_releases_retired_entries(self):
         for i in range(MAX_ACTIVE - 1):
             self.store.edit_guidance(item_id=None, expected_revision=None, text=f"Instruction {i}")
-        task = self.store.submit("One. Two. Retire the oldest.", {})
+        task = self.store.submit("Always use units. Prefer tables. Retire preference #1.", {})
         self.claim(task)
-        self.stage("One.")
+        self.stage("Always use units.")
         with self.assertRaises(ValueError):
-            self.stage("Two.")
-        self.stage("Retire the oldest.", item=1, revision=1, action="retire")
-        self.stage("Two.")
+            self.stage("Prefer tables.")
+        self.stage("Retire preference #1.", item=1, revision=1, action="retire")
+        self.stage("Prefer tables.")
         self.store.complete(task, "Saved.")
         self.assertEqual(len(self.claim(self.store.submit("New work.", {}))["items"]), MAX_ACTIVE)
+
+    def test_bare_text_does_not_grant_new_or_existing_personal_writes(self):
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Current wording.")
+        for request in ("Lead with risk.", "Use technical language for engineers.", "A pending instruction.",
+                        "One. Two. Retire the oldest.", "Use plain language.", "My goal is to reduce rework.",
+                        "Change preference #1 to use charts. Show me a preview first.",
+                        "Don't store anything. Always use lower case."):
+            with self.subTest(request=request):
+                self.claim(self.store.submit(request, {}))
+                for action, target in (("save", None), ("save", 1), ("retire", 1)):
+                    with self.assertRaises(ValueError):
+                        self.stage(request, item=target, revision=target, action=action)
+                self.store.complete(self.task, "No change.")
+        self.assertEqual(len(self.store.list_guidance()), 1)
+        self.assertEqual(len(self.store.guidance_history(1)), 1)
+
+    def test_scope_and_revision_do_not_come_from_the_proposed_tool_call(self):
+        schedule = self.store.create_schedule("Prepare a weekly brief.", 4, "09:00", now=NOW)
+        task = self.store.enqueue_schedule_now(schedule, now=NOW)
+        self.claim(task)
+        self.store.complete(task, "Ready.")
+        for number, instruction, scope in (
+            (1, "Prefer tables for this edition only.", "assignment"),
+            (2, "Always use dollars for every future brief.", "responsibility"),
+        ):
+            self.store.follow_up(task, instruction)
+            self.claim(task)
+            with self.assertRaises(ValueError):
+                self.stage(instruction)
+            self.stage(instruction, scope=scope)
+            self.store.complete(task, "Saved.")
+            update = f"Change instruction #{number} to Include a total."
+            self.store.follow_up(task, update)
+            self.claim(task)
+            with self.assertRaises(ValueError):
+                self.stage("Include a total.", scope=scope, item=3 - number, revision=1)
+            self.stage("Include a total.", scope=scope, item=number, revision=1)
+            self.store.complete(task, "Edited.")
+            old, current = self.store.guidance_history(number)
+            self.assertEqual((old["scope"], current["scope"], current["text"]), (scope, scope, "Include a total."))
+
+    def test_publication_rechecks_operation_scope_and_horizon_even_without_a_snapshot(self):
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Default.")
+        for request, target, action, horizon, scope in (
+            ("List the findings.", 1, "retire", None, "personal"),
+            ("Always include the tax.", 1, "save", None, "personal"),
+            ("Always include the tax.", None, "save", "medium", "personal"),
+            ("My long-term goal is to teach.", None, "save", "short", "personal"),
+            ("For this assignment only, use euros.", None, "save", None, "personal"),
+            ("Retire preference #1.", 1, "save", None, "personal"),
+        ):
+            with self.subTest(request=request, action=action):
+                task = self.store.submit(request, {})
+                self.claim(task)
+                data = dict(scope=scope, item_id=target, action=action, expected_revision=target,
+                            excerpt=request, horizon=horizon)
+                with self.assertRaises(ValueError):
+                    self.store.stage_guidance(task, self.turn, **data)
+                with self.store._connection() as db:
+                    db.execute("""INSERT INTO staged_guidance
+                        (turn_id,item_id,expected_revision,scope,excerpt,retire,horizon) VALUES(?,?,?,?,?,?,?)""",
+                        (self.turn, target, target, scope, request, action == "retire", horizon))
+                self.store.stage(task, "summary.md", "Draft")
+                with self.assertRaises(RevisionConflict):
+                    self.store.complete(task, "Changed.")
+                self.assertIsNone(self.store.read_artifact(task, "summary.md"))
+                self.assertEqual(len(self.store.list_guidance()), 1)
+                self.assertEqual(len(self.store.guidance_history(1)), 1)
+                self.store.stop_turn(task, self.turn)
+
+    def test_change_to_a_unique_conditional_default_leaves_other_preferences_alone(self):
+        self.store.edit_guidance(item_id=None, expected_revision=None, text="Use short paragraphs.")
+        stem = "Going forward, when costs are tied, choose "
+        self.store.edit_guidance(item_id=None, expected_revision=None, text=stem + "rail.")
+        updated = stem + "sea."
+        task = self.store.submit("Change my standing priority. " + updated, {})
+        self.claim(task)
+        with self.assertRaises(ValueError):
+            self.stage(updated, item=1, revision=1)
+        self.stage(updated, item=2, revision=1)
+        self.store.complete(task, "Changed.")
+        self.assertEqual([i["revision"] for i in self.store.list_guidance()], [1, 2])

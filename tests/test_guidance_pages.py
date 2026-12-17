@@ -28,6 +28,9 @@ class GuidancePageTests(unittest.TestCase):
             self.assertIn("prefer &lt;1 day.", created.text)
             self.assertIn("Personal", created.text)
             url = created.url.path
+            listing = client.get("/memory").text
+            self.assertIn("Personal #1", listing)
+            self.assertIn("Use my saved goal #3", listing)
             data = {"text": "Keep each check under one day.", "expected_revision": "1"}
             self.assertEqual(client.post(url, data={"text": "No revision"}).status_code, 422)
             self.assertEqual(client.post(url, data=data).status_code, 200)

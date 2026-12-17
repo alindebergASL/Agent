@@ -27,7 +27,7 @@
   {% elif item.scope == "responsibility" %}
   <p>Applies to schedule {{ item.schedule_id }}, including future runs of this responsibility.</p>
   {% elif item.horizon %}
-  <p>Available for personal planning and reviews. Say “Use goal #{{ item.id }}” to include it in a specific request.</p>
+  <p>Available for personal planning and reviews. Say “Use my saved goal #{{ item.id }}” to include it in a specific request.</p>
   {% elif item.reminder %}
   <p>Available for personal planning and reviews only.</p>
   {% else %}

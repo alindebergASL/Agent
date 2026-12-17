@@ -2,7 +2,7 @@
 
 On **Memory**, add personal guidance or edit an existing entry. Choose a short-, medium- or long-term goal and optionally link up to eight commitments. You decide what each horizon means. To return to a preference or priority, clear the links and select that option. Retire a goal to remove it from active use and keep its history.
 
-You can also state a personal goal in an assignment. Agent can quote the request and classify an explicit horizon. Check **Saved to memory** and correct any misclassification. The application verifies the quotation. The model interprets your intent. Only you can link commitments in Memory.
+You can also give Agent a single declaration such as “My medium-term goal is to launch the pilot if funded.” The app checks the exact wording and horizon before a change can publish. Use **Memory** for multi-sentence goals, reminders and commitment links. Check **Saved to memory** for the result.
 
 **Today** shows active goals grouped by horizon. A single sentence such as “Remember that my short-term goal is to launch the pilot.” appears as “Launch the pilot” on the card. The original wording stays in Memory and in Agent’s guidance.
 
@@ -12,7 +12,7 @@ Expand a goal's linked steps to open their current revisions. **Change history**
 
 The morning brief and attention review lead with the current priority, even when the latest change concerns another task. A manually closed step stays marked done on later reviews. The status alone cannot establish that a decision was made or a delivery arrived.
 
-Reviews can use goal links to explain priorities and propose a next step. They cannot create or change commitments. Preferences and general priorities apply across assignments. Personal planning includes active goals and planning reminders. For other work, identify the goal explicitly, for example “Use goal #3 to review this plan.” Find the number in **Memory**. Select **Planning reminder only** for a reminder without a time horizon. The additional planning information about linked commitments is supplied on reviews only. Keep private details out of personal guidance. See [standing guidance](standing-guidance.md) for scope and retirement.
+Reviews can use goal links to explain priorities and propose a next step. They cannot create or change commitments. Preferences and general priorities apply across assignments. Personal planning includes active goals and planning reminders. For other work, identify the goal explicitly, for example “Use my saved goal #3 to review this plan.” Find the number in **Memory**. Select **Planning reminder only** for a reminder without a time horizon. The additional planning information about linked commitments is supplied on reviews only. Keep private details out of personal guidance. See [standing guidance](standing-guidance.md) for scope and retirement.
 
 ## Same-day canary
 
