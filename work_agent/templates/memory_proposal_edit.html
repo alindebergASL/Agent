@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "memory_fields.html" import scope, field, goal_fields with context %}
+{% block title %}Review proposed change · Memory{% endblock %}
+{% block body %}
+<a class="back" href="{{ url_for('assignment', task_id=task_id) }}">← Assignment</a>
+<section class="panel">
+  <h1>{{ "Edit unsaved proposal" if proposal else "Review proposal" }}</h1>
+  {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+  {% if proposal %}
+  <p>{{ scope(proposal) }}{% if proposal.scope == "responsibility" %} · Schedule {{ proposal.schedule_id }}{% endif %}</p>
+  {% if proposal.before %}
+  <p>Current entry · Memory #{{ proposal.before.id }} · Revision {{ proposal.before.revision }}</p>
+  <div class="prose">{{ proposal.before.text }}</div>
+  {% endif %}
+  <p class="help">Review the updated proposal on the assignment before saving to Memory.</p>
+  <form method="post" action="{{ url_for('review_proposal', task_id=task_id, proposal_id=proposal.id, action='edit') }}">
+    <input type="hidden" name="token" value="{{ proposal.token }}">
+    {{ field("Proposed guidance", draft.text) }}
+    {% if proposal.scope == "personal" %}{{ goal_fields(draft) }}{% endif %}
+    <button type="submit">Review changes</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

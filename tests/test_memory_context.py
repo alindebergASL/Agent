@@ -73,12 +73,13 @@ class ProactiveMemoryTests(unittest.TestCase):
                 time.sleep(.02)
             self.assertEqual(result["status"], "completed", result.get("error"))
             steps = result["steps"]
-            self.assertEqual(steps[0]["type"], "memory_context")
-            claim, = steps[0]["claims"]
+            self.assertEqual([s["type"] for s in steps[:3]], ["guidance_context", "memory_context", "response"])
+            self.assertEqual(steps[0]["items"], [])
+            claim, = steps[1]["claims"]
             self.assertEqual((claim["scope"], claim["revision"], claim["author"]), (scope, 2, "user"))
             self.assertEqual(claim["sources"], old["claims"][0]["sources"])
             self.assertIn("Night crew", claim["evidence_changes"][0]["scope"])
-            self.assertNotIn("Annex", json.dumps(steps[0]))
+            self.assertNotIn("Annex", json.dumps(steps[:2]))
             self.assertEqual([item["name"] for step in steps if step["type"] == "response"
                               for item in step["response"]["output"] if item["type"] == "function_call"],
                              ["read_cited_evidence"])

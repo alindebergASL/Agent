@@ -168,7 +168,7 @@ def required_pages(connection, watch_id):
         "SELECT url FROM watch_required_pages WHERE watch_id=? ORDER BY url", (watch_id,))]
 
 
-def context(connection, task_id):
+def context(store, connection, task_id):
     watch = connection.execute(
         """SELECT c.id AS check_id,c.watch_id,c.due_at,c.manual,w.request
            FROM watch_checks c JOIN watches w ON w.id=c.watch_id
@@ -176,6 +176,10 @@ def context(connection, task_id):
     ).fetchone()
     if watch is None:
         return None
+    subject = watch_subjects.load(connection, watch["watch_id"])
+    if subject and not watch_subjects.available(store, connection, subject):
+        # Both the subject metadata and earlier findings can quote the source.
+        return {"subject_unavailable": True}
     args = (watch["watch_id"], watch["check_id"])
     history = CHECK_SELECT + " WHERE c.watch_id=? AND c.id<?"
     previous = connection.execute(history + """
@@ -200,7 +204,7 @@ def context(connection, task_id):
         remaining -= size + 2
     return {**dict(watch), "evidence_wait": evidence_waits.for_watch(connection, watch["watch_id"]),
             "required_urls": required_pages(connection, watch["watch_id"]),
-            "subject": watch_subjects.load(connection, watch["watch_id"]),
+            "subject": subject,
             "baseline": check_memory(baseline), "previous": check_memory(previous),
             "previous_attempt": check_memory(attempt), "known_events": events, "has_older_findings": has_older_findings}
 

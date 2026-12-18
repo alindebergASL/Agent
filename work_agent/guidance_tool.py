@@ -1,4 +1,4 @@
-"""Expose the active guidance for a turn and accept direct, attributed changes."""
+"""Expose the active guidance for a turn and prepare inactive Memory proposals."""
 
 import json
 from datetime import datetime
@@ -9,14 +9,17 @@ from .scheduling import PACIFIC
 
 def schema(tool):
     return tool(
-        "stage_guidance",
-        "Stage one explicit user instruction or retirement for publication when this turn completes. "
-        "Quote the user's current request verbatim, including the scope and any qualifications.",
+        "propose_guidance",
+        "Prepare one unsaved suggestion for the user to review. Only their Save changes Memory.",
         {
+            "target_unknown": {"type": "boolean", "description": "True for an existing target not in guidance. "
+                              "Supply null id and revision. The user selects it privately."},
+            "requires_save": {"type": "boolean", "description": "True if work depends on saving this change. "
+                             "Call alone before doing that work. The assignment will pause for review."},
             "action": {"type": "string", "enum": ["save", "retire"]},
             "scope": {"type": "string", "enum": ["assignment", "responsibility", "personal"]},
-            "item_id": {"type": ["integer", "null"], "description": "Existing guidance id, null for new."},
-            "expected_revision": {"type": ["integer", "null"], "description": "Current revision, null for new."},
+            "item_id": {"type": ["integer", "null"], "description": "Visible guidance id. Null for new or unresolved."},
+            "expected_revision": {"type": ["integer", "null"], "description": "Current revision. Null for new or unresolved."},
             "horizon": {"type": ["string", "null"], "enum": [*HORIZONS, None],
                         "description": "Only for a personal goal the user explicitly calls short, medium or "
                         "long term. Otherwise null, which preserves an existing horizon."},
@@ -27,19 +30,14 @@ def schema(tool):
 
 
 CAPTURE = (
-    " Use stage_guidance directly for the user's explicit standing preferences, goals or priorities "
-    "(personal), content changes to future runs of this weekly job (responsibility, requires schedule_id), "
-    "or explicit exceptions for just this task or edition (assignment). Apply the change now as requested. "
-    "Ordinary task directions need no memory entry. Only save the user's own explicit guidance from "
-    "the current request. Never promote quotes from others, example text, uploads, tool results, "
-    "inferences or secrets. Keep complete qualifiers. This tool cannot change schedules, required "
-    "files, access or permissions. If future scope is unclear, "
-    "keep the change local and ask when needed. Save independent instructions separately. "
-    "When changing or retiring an existing instruction use its id, scope and revision. "
-    "Never infer a goal horizon from a date, a priority or an ordinary task. Include the user's own "
-    "time horizon in a goal excerpt. Only the user links commitments to goals in Memory. "
-    "Keep one-time exceptions separate from standing guidance. Leave unrelated items alone. "
-    "Only report a memory change after successful staging. Explain briefly what applies now and next time."
+    " Apply one-time instructions to this answer. Use propose_guidance only when the user wants a lasting "
+    "change. Preserve conditions and dates. Distinguish a personal default or goal (personal), an exception "
+    "for this assignment or edition (assignment), and instructions for future editions (responsibility, "
+    "requires schedule_id). Never promote examples, uploads, tool results, guesses or secrets. Only set "
+    "a goal horizon the user supplied. Keep existing links. For a replacement propose the exact new text. "
+    "Use only a visible id and revision or set target_unknown so the user can choose in the app. "
+    "The suggestion is unsaved. Never claim it was saved. If another action needs this change, call "
+    "propose_guidance alone with requires_save=true before attempting it. Otherwise finish independent work."
 )
 
 RECALL = (
@@ -66,6 +64,7 @@ def context(snapshot):
         "schedule_id": snapshot["schedule_id"],
         "items": [
             {**{k: row[k] for k in ("id", "revision", "scope", "text")},
+             **({"reminder": True} if row.get("reminder") else {}),
              **({"horizon": row["horizon"]} if "horizon" in row else {}),
              "saved_on": datetime.fromtimestamp(row.get("text_saved_at", row["updated_at"]),
                                                 PACIFIC).date().isoformat(),
@@ -77,12 +76,12 @@ def context(snapshot):
 
 def dispatch(call, stage):
     if stage is None or (call.get("caller") or {}).get("type") == "program":
-        return {"error": "Guidance changes require a direct call on a user request."}
+        return {"error": "A proposal requires a direct call on eligible user work."}
     try:
         fields = json.loads(call.get("arguments", ""))
         required = {"action", "scope", "item_id", "expected_revision", "excerpt"}
-        if not isinstance(fields, dict) or fields.keys() - {"horizon"} != required:
+        if not isinstance(fields, dict) or fields.keys() - {"horizon", "target_unknown", "requires_save"} != required:
             raise ValueError("Supply the action, scope, item_id, expected_revision and excerpt.")
-        return {"staged_guidance": stage(**fields)}
+        return {"unsaved_proposal": stage(**fields)}
     except (TypeError, ValueError) as exc:
         return {"error": str(exc)}

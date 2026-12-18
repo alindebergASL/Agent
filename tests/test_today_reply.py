@@ -30,6 +30,12 @@ class ReplyForms(HTMLParser):
             self.forms[values["action"]] = values
         if self.current is not None and tag in ("input", "textarea"):
             self.current[values["name"]] = values
+        if self.current is not None and tag == "select" and values["name"] == "personal_context":
+            self.current.setdefault("pickers", []).append({})
+        if self.current is not None and tag == "option":
+            self.current["pickers"][-1][values["value"]] = values
+        if self.current is not None and tag == "button" and values.get("type") == "submit":
+            self.current["submits"] = self.current.get("submits", 0) + 1
 
     def handle_endtag(self, tag):
         if tag == "form":
@@ -53,12 +59,32 @@ class TodayReplyTests(unittest.TestCase):
             time.sleep(.025)
         self.fail(f"Expected {status} for {url}")
 
-    def ask(self, name):
-        submitted = self.client.post("/tasks", data={"request": f"{name} {REQUEST}"},
+    def ask(self, name, **fields):
+        submitted = self.client.post("/tasks", data={"request": f"{name} {REQUEST}", **fields},
                                      files={"files": ("quote.csv", QUOTE)}, follow_redirects=False)
         self.assertEqual(submitted.status_code, 303)
         url = submitted.headers["location"]
         return url, self.wait_for(url, "waiting")
+
+    def test_each_reply_shows_its_own_scope_before_send(self):
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None,
+                                 text="Review shipping costs before signing.", horizon="medium")
+        tasks = {scope: self.ask(name, personal_context=scope)[0] for scope, name in (
+            ("goal:1:1", "East"), ("without_goals", "Central"), ("none", "West"))}
+        today = ReplyForms(self.client.get("/").text)
+        for scope, url in tasks.items():
+            for page in (today, ReplyForms(self.client.get(url).text)):
+                form = page.forms[url + "/answer"]
+                self.assertEqual(form["submits"], 1)
+                choices, = form["pickers"]
+                self.assertIn("goal:1:1", choices)
+                selected = [value for value, attrs in choices.items() if "selected" in attrs]
+                if scope == "goal:1:1":
+                    self.assertEqual(selected, ["default"])
+                    self.assertIn("disabled", choices["inherit"])
+                else:
+                    self.assertEqual(selected, [scope])
+                    self.assertNotIn("inherit", choices)
 
     def test_file_only_reply_reaches_the_older_question_once(self):
         older, before = self.ask("North")
@@ -78,9 +104,12 @@ class TodayReplyTests(unittest.TestCase):
             self.assertNotEqual(form["files"]["id"], "files")
         reply = replies.forms[older + "/answer"]
         fields = {"turn_id": reply["turn_id"]["value"], "request": ""}
-        bad = self.client.post(reply["action"], data=fields, files={"files": ("freight.csv", b"\xff")})
+        bad = self.client.post(reply["action"], data={**fields, "personal_context": "none"},
+                               files={"files": ("freight.csv", b"\xff")})
         self.assertEqual(bad.status_code, 400)
         self.assertIn('role="alert"', bad.text)
+        retry, = ReplyForms(bad.text).forms[reply["action"]]["pickers"]
+        self.assertIn("selected", retry["none"])
         self.assertLess(bad.text.index(">Send answer</button>"), bad.text.index(">Stop</button>"))
         self.assertEqual(self.client.get(older + "/history").json(), before)
 

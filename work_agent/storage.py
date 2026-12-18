@@ -215,9 +215,9 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             if "kind" not in {column["name"] for column in columns}:
                 connection.execute("""ALTER TABLE commitment_reviews ADD COLUMN kind TEXT NOT NULL
                                    DEFAULT 'attention' CHECK(kind IN ('attention','morning'))""")
-            columns = connection.execute("PRAGMA table_info(staged_guidance)")
-            if "horizon" not in {column["name"] for column in columns}:
-                connection.execute("ALTER TABLE staged_guidance ADD COLUMN horizon TEXT")
+            # Old conversational drafts have no approval. Never promote them on upgrade.
+            if connection.execute("PRAGMA table_info(staged_guidance)").fetchone():
+                connection.execute("DELETE FROM staged_guidance")
             for table in ("artifact_revisions", "staged_artifacts"):
                 columns = connection.execute(f"PRAGMA table_info({table})")
                 if "original" not in {column["name"] for column in columns}:
@@ -287,7 +287,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             connection.execute("""DELETE FROM repair_proposals WHERE published=0 AND turn_id IN
                                (SELECT id FROM turns WHERE status='interrupted')""")
             for table in ("staged_artifacts", "staged_methods", "staged_project_notes",
-                          "staged_watch_assessments", "staged_commitments", "staged_guidance"):
+                          "staged_watch_assessments", "staged_commitments", "guidance_proposals"):
                 connection.execute(
                     f"DELETE FROM {table} WHERE turn_id IN (SELECT id FROM turns WHERE status = 'interrupted')"
                 )
@@ -393,30 +393,29 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                         )
 
     def submit(
-        self, request: str, uploads: dict[str, bytes], *, prior_revision: tuple[str, str, int | None] | None = None
+        self, request: str, uploads: dict[str, bytes], *, prior_revision: tuple[str, str, int | None] | None = None,
+        personal_context: str | None = None,
     ) -> str:
-        if not uploads and prior_revision is None:
-            question = request.strip().removesuffix("?").rstrip().casefold()
-            if question == commitments.MORNING_QUESTION.removesuffix("?").casefold():
-                return self.start_commitment_review("morning", request=request)
         task_id = uuid.uuid4().hex
         sources = self._prepare_uploads(uploads)
         with self._connection() as connection:
-            turn_id = self._insert_task(connection, task_id, request)
+            turn_id = self._insert_task(connection, task_id, request, personal_context)
             if prior_revision is not None:
                 self._pin_saved_work(connection, task_id, *prior_revision)
             self._add_uploads(connection, task_id, turn_id, sources)
         return task_id
 
-    def _insert_task(self, connection: sqlite3.Connection, task_id: str, request: str) -> int:
+    def _insert_task(self, connection, task_id, request, personal_context=None):
         connection.execute(
             "INSERT INTO tasks (id, request, status) VALUES (?, ?, 'queued')",
             (task_id, request),
         )
-        return connection.execute(
+        turn_id = connection.execute(
             "INSERT INTO turns (task_id, request, status, kind) VALUES (?, ?, 'queued', 'initial') RETURNING id",
             (task_id, request),
         ).fetchone()["id"]
+        guidance.choose(connection, turn_id, personal_context)
+        return turn_id
 
     def create_schedule(self, request: str, weekday: int, local_time: str, *, now: datetime) -> int:
         request = request.strip() if isinstance(request, str) else ""
@@ -499,6 +498,28 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             (schedule_id, before_task_id, before_task_id),
         ).fetchall()
 
+    @staticmethod
+    def _shareable_revision(db, task_id, name, revision, frame=None):
+        # A manual edit inherits its document's provenance. Stop before the
+        # first revision made with broader access, including legacy unknowns.
+        private = db.execute("""
+            SELECT r.revision, r.turn_id, c.choice FROM artifact_revisions r
+            LEFT JOIN turn_context c ON c.turn_id=r.turn_id
+            WHERE r.task_id=? AND r.name=? AND r.revision<=? AND r.author='agent'
+              AND c.private IS NOT 0 ORDER BY r.revision""", (task_id, name, revision))
+        for row in private:
+            if not frame or not row["choice"] or not guidance.same_access(db, row["turn_id"], row["choice"], frame):
+                return row["revision"] - 1
+        return revision
+
+    @classmethod
+    def _shareable_file(cls, db, task_id, name, revision):
+        if revision is not None:
+            return cls._shareable_revision(db, task_id, name, revision) == revision
+        # Keep the original reusable even if a later answer was private.
+        row = db.execute("SELECT turn_id FROM uploads WHERE task_id=? AND name=?", (task_id, name)).fetchone()
+        return row is not None and not guidance.restricted(db, task_id, row["turn_id"])
+
     def _pin_previous_brief(self, connection, task_id: str) -> None:
         # Freeze the selection (including no previous brief) as part of the first claim.
         occurrence = connection.execute(
@@ -508,10 +529,12 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
         ).fetchone()
         if occurrence:
             files = self._latest_brief_files(connection, occurrence["schedule_id"], before_task_id=task_id)
-            connection.executemany(
-                "INSERT INTO prior_artifacts (task_id, source_task_id, name, revision) VALUES (?, ?, ?, ?)",
-                ((task_id, row["task_id"], row["name"], row["revision"]) for row in files),
-            )
+            for row in files:
+                source, name = row["task_id"], row["name"]
+                revision = self._shareable_revision(connection, source, name, row["revision"])
+                if revision:
+                    connection.execute("""INSERT INTO prior_artifacts (task_id, source_task_id, name, revision)
+                                          VALUES (?, ?, ?, ?)""", (task_id, source, name, revision))
 
     def _prior_artifacts(self, connection, task_id: str, reference_id: int | None = None) -> list[dict]:
         query = """SELECT pin.reference_id, pin.source_task_id, pin.name, pin.revision,
@@ -531,6 +554,11 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 if layout:
                     source["pdf_pages"] = layout
         return references
+
+    def _model_prior_artifacts(self, db, task_id):
+        # Leave old pins in the user history even when provenance is unknown.
+        return [r for r in self._prior_artifacts(db, task_id)
+                if self._shareable_file(db, r["source_task_id"], r["name"], r["revision"])]
 
     def prior_artifact(self, task_id: str, reference_id: int) -> dict | None:
         if type(reference_id) is not int or not 0 < reference_id <= 2**63 - 1:
@@ -558,6 +586,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                        FROM saved_work_search AS hit JOIN tasks AS task ON task.id = hit.source_task_id
                        WHERE hit.name = ? AND hit.source_task_id != ? AND hit.kind = 'upload'
                            AND ? IN ('any', 'upload')
+                           AND NOT EXISTS (SELECT 1 FROM private_turns p WHERE p.task_id=hit.source_task_id)
                        ORDER BY task.created_at DESC, task.rowid DESC LIMIT 8""",
                     (query, task_id, kind),
                 ).fetchall()
@@ -583,6 +612,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                    FROM saved_work_search AS hit JOIN tasks AS task ON task.id = hit.source_task_id
                    WHERE saved_work_search MATCH ? AND hit.source_task_id != ?
                          AND (? = 'any' OR hit.kind = ?)
+                         AND NOT EXISTS (SELECT 1 FROM private_turns p WHERE p.task_id=hit.source_task_id)
                    ORDER BY (hit.name = ? COLLATE NOCASE) DESC, bm25(saved_work_search, 0, 4, 1),
                             task.created_at DESC, task.rowid DESC, hit.name, hit.kind LIMIT 8""",
                 (match, task_id, kind, kind, query.strip()),
@@ -619,6 +649,8 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             source_args = (source_task_id, name, revision)
         else:
             raise ValueError("Choose a published revision from another assignment.")
+        if not self._shareable_file(connection, source_task_id, name, revision):
+            raise ValueError("This source was created with private or unknown context. Attach a copy to share it.")
         connection.execute(
             f"""INSERT INTO prior_artifacts (task_id, source_task_id, name, revision)
                 SELECT consumer.id, source.* FROM ({source}) AS source
@@ -770,6 +802,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             task["watch_id"] = watch["watch_id"] if watch else None
             task["uploads"] = [upload["name"] for upload in self._uploads(connection, task_id)]
             task["turns"] = self._turns(connection, task_id)
+            task["guidance_proposals"] = guidance.proposals(connection, task_id)
             task["guidance_changes"] = [dict(row) for row in connection.execute(
                 "SELECT * FROM guidance_revisions WHERE source_task_id=? ORDER BY rowid", (task_id,))]
             by_turn = {turn["id"]: turn for turn in task["turns"]}
@@ -784,10 +817,12 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                     SELECT turn_id,json_extract(payload,'$.items') FROM run_steps
                     WHERE task_id=? AND json_extract(payload,'$.type')='guidance_context' ORDER BY id
                     """, (task_id,)):
-                by_turn[step["turn_id"]]["guidance_context"] = json.loads(step[1])
+                by_turn[step["turn_id"]].setdefault("guidance_context", []).extend(json.loads(step[1]))
             latest = task["turns"][-1]
+            task.update(guidance.controls(connection, latest["id"]))
             task["deliveries"] = deliveries.files(connection, latest["id"])
             task["evidence_wait"] = evidence_waits.for_turn(connection, latest["id"])
+            task["can_retry_guidance"] = self._retry_guidance(connection, latest)
             task["can_retry_evidence_answer"] = evidence_waits.can_retry(connection, task_id, latest)
             task["events"] = [
                 event["message"]
@@ -832,7 +867,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             "SELECT 1 FROM turns WHERE task_id = ? AND status = 'completed' LIMIT 1", (task_id,)
         ).fetchone() is not None
 
-    def follow_up(self, task_id: str, request: str, uploads: dict[str, bytes] | None = None) -> int:
+    def follow_up(self, task_id, request, uploads=None, *, personal_context=None, expected_turn_id=None) -> int:
         request = request.strip()
         if not request:
             raise ValueError("Enter a follow-up request.")
@@ -844,12 +879,15 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 raise KeyError(task_id)
             if not self._can_follow_up(connection, task_id, row["status"]):
                 raise ValueError("This assignment is not ready for a follow-up.")
-            return self._queue_turn(connection, task_id, request, "follow-up", sources)
+            if expected_turn_id is not None:
+                self._expected_turn(connection, task_id, expected_turn_id)
+            return self._queue_turn(connection, task_id, request, "follow-up", sources, choice=personal_context)
 
-    def wait_for_input(self, task_id: str, question: str, *, turn_id: int) -> None:
+    def wait_for_input(self, task_id, question, *, turn_id, input_type="text") -> None:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._wait(connection, task_id, turn_id, question)
+            connection.execute("UPDATE turn_context SET question_kind=? WHERE turn_id=?", (input_type, turn_id))
 
     def _wait(self, connection, task_id, turn_id, question):
         question = question.strip()
@@ -882,35 +920,53 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
 
     def answer(
         self, task_id: str, expected_turn_id: int, request: str, uploads: dict[str, bytes] | None = None,
-        *, workbench_enabled: bool = False,
+        *, workbench_enabled=False, personal_context=None, quantity="", file_only=False,
     ) -> int:
         request = request.strip()
-        if not request:
-            raise ValueError("Enter an answer.")
         sources = self._prepare_uploads(uploads)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = self._expected_turn(connection, task_id, expected_turn_id)
             if turn["status"] != "waiting":
                 raise ValueError("This assignment is no longer waiting for an answer.")
+            controls = guidance.controls(connection, expected_turn_id)
+            kind = "text"
+            if quantity:
+                if (not controls["quantity_request"] or not isinstance(quantity, str) or len(quantity) > 24
+                        or not quantity.isascii() or not all(n.isdecimal() for n in quantity.split(".", 1))):
+                    raise ValueError("Enter the requested numeric quantity.")
+                if not request:
+                    kind = "quantity"
+                request = f"Quantity: {quantity}" + (f"\n{request}" if request else "")
+            elif file_only and sources and not request:
+                kind, request = "file", guidance.FILE_ANSWER
+            elif controls["context_request"] and personal_context is not None and not request:
+                kind, request = "selection", "Continue with the selected context."
+            if not request:
+                raise ValueError("Enter an answer.")
+            if controls["context_request"] and personal_context in (None, "default", "without_goals", "none"):
+                kind = "selection"
             evidence_waits.cancel(connection, turn["id"])
-            answer = self._queue_turn(connection, task_id, request, "answer", sources)
-            if deliveries.files(connection, answer) and not deliveries.is_recovery(connection, answer):
+            answer = self._queue_turn(connection, task_id, request, "answer", sources,
+                                      choice=personal_context, input_kind=kind)
+            if deliveries.files(connection, turn["id"]) and not deliveries.is_recovery(connection, answer):
                 uploaded = {entry["name"] for entry in self._uploads(connection, task_id)}
                 deliveries.add_requested_outputs(connection, answer, request, uploaded, workbench_enabled)
             return answer
 
     def _queue_turn(
         self, connection: sqlite3.Connection, task_id: str, request: str,
-        kind: str, sources=(), *, delivery_recovery=False,
+        kind: str, sources=(), *, delivery_recovery=False, choice=None, input_kind="text",
     ) -> int:
-        previous = self._latest_turn(connection, task_id) if kind in ("answer", "continuation") else None
+        previous = self._latest_turn(connection, task_id)
         turn_id = connection.execute(
             "INSERT INTO turns (task_id, request, status, kind) VALUES (?, ?, 'queued', ?) RETURNING id",
             (task_id, request, kind),
         ).fetchone()["id"]
         self._add_uploads(connection, task_id, turn_id, sources)
-        if previous is not None:
+        guidance.choose(connection, turn_id, choice, previous["id"],
+                        input_kind="retry" if kind == "continuation" else input_kind)
+        if kind in ("answer", "continuation"):
             deliveries.inherit(connection, previous["id"], turn_id, delivery_recovery)
         connection.execute(
             "UPDATE tasks SET status = 'queued', response = NULL, error = NULL WHERE id = ?", (task_id,)
@@ -943,7 +999,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             connection.execute("UPDATE tasks SET status = 'stopped', response = NULL WHERE id = ?", (task_id,))
             self._discard_drafts(connection, turn["id"])
 
-    def correct_turn(self, task_id: str, expected_turn_id: int, request: str) -> int:
+    def correct_turn(self, task_id, expected_turn_id, request, personal_context=None) -> int:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = self._expected_turn(connection, task_id, expected_turn_id)
@@ -954,13 +1010,20 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 raise ValueError("Enter a correction.")
             connection.execute("UPDATE turns SET status = 'superseded' WHERE id = ?", (turn["id"],))
             self._discard_drafts(connection, turn["id"])
-            return self._queue_turn(connection, task_id, request, "correction")
+            return self._queue_turn(connection, task_id, request, "correction", choice=personal_context)
+
+    @staticmethod
+    def _retry_guidance(db, turn):
+        return turn["status"] == "failed" and db.execute("""
+            SELECT 1 FROM run_steps WHERE turn_id=? AND json_extract(payload,'$.type')='guidance_conflict'
+            """, (turn["id"],)).fetchone() is not None
 
     def continue_turn(self, task_id: str, expected_turn_id: int) -> int:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = self._expected_turn(connection, task_id, expected_turn_id)
-            if turn["status"] != "interrupted" and not evidence_waits.can_retry(connection, task_id, turn):
+            if (turn["status"] != "interrupted" and not self._retry_guidance(connection, turn)
+                    and not evidence_waits.can_retry(connection, task_id, turn)):
                 raise ValueError("Only an interrupted turn or failed evidence answer can be continued.")
             return self._queue_turn(connection, task_id, turn["request"], "continuation")
 
@@ -996,11 +1059,22 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
 
     def get_run(self, task_id: str) -> dict | None:
         with self._connection() as connection:
-            connection.execute("BEGIN")
+            # Pin eligibility and the input together. A preference can change
+            # after claim(), including while a recovery was interrupted.
+            connection.execute("BEGIN IMMEDIATE")
             turns = self._turns(connection, task_id)
             if not turns or turns[-1]["status"] != "running":
                 return None
             active = turns[-1]
+            if deliveries.recheck_inherited(connection, task_id, active["id"]):
+                self._wait(connection, task_id, active["id"], "Personal context changed. Which files should I finish?")
+                return None
+            frame = guidance.context(connection, task_id, active["id"])
+            if frame.get("private"):
+                connection.execute("UPDATE turn_context SET private=1 WHERE turn_id=?", (active["id"],))
+            provenance = {r["turn_id"]: r for r in connection.execute("""
+                SELECT c.* FROM turn_context c JOIN turns t ON t.id=c.turn_id WHERE t.task_id=?""", (task_id,))}
+            prior_private = False
             messages = []
             request_start = 0
             source_turn = turns[0]
@@ -1016,6 +1090,22 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                     del messages[request_start:]
                     continue
                 if following["kind"] == "continuation":
+                    continue
+                # The browser keeps the complete transcript. Rebuild model history
+                # from inputs with known provenance, never an opaque previous response.
+                source = provenance.get(previous["id"])
+                broader = not source or source["private"] and not guidance.same_access(
+                    connection, previous["id"], source["choice"], frame)
+                if broader:
+                    prior_private = True
+                    # Freshly typed task instructions precede the first release.
+                    # Later private free text may itself quote a result. Only a
+                    # trusted quantity or the original permitted task can cross.
+                    if source and (source["input_kind"] == "quantity"
+                                   or previous["kind"] == "initial" and source["choice"] in ("default", "without_goals")
+                                   or previous["status"] == "waiting" and source["choice"] == frame.get("choice")
+                                   and following["id"] == active["id"]):
+                        messages.append({"role": "user", "content": previous["request"]})
                     continue
                 content = previous["request"]
                 if source_turn.get("evidence_watch_id"):
@@ -1035,6 +1125,12 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 """,
                 (task_id, active["id"]),
             )
+            # An artifact can quote a prior answer. Keep its source pinned in
+            # history, but never offer a revision derived from broader access.
+            visible = {}
+            for row in artifacts:
+                if self._shareable_revision(connection, task_id, row["name"], row["revision"], frame) == row["revision"]:
+                    visible[row["name"]] = {"revision": row["revision"], "author": row["author"]}
             if active["kind"] != "continuation":
                 source_turn = active
             request_turn_id = next(t["id"] for t in reversed(turns) if t["kind"] in ("initial", "follow-up"))
@@ -1054,18 +1150,17 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "kind": active["kind"],
                 "attached_files": source_turn.get("attached_files", []),
                 "prior_messages": messages,
-                "guidance": guidance.context(connection, task_id, active["id"]),
+                "guidance": frame,
+                "narrowed": prior_private or frame.get("choice") in ("none", "research"),
                 "commitment_review": review_kind is not None,
                 "morning_brief": review_kind == "morning",
-                "watch": watches.context(connection, task_id),
+                "watch": watches.context(self, connection, task_id),
                 "evidence_answer": evidence_answer,
                 "delivery_recovery": deliveries.recovery_context(connection, active["id"]),
                 "answer_deliveries": deliveries.answer_context(connection, active["id"]),
                 "watch_finding": watches.reassessment_context(connection, request_turn_id),
-                "prior_artifacts": self._prior_artifacts(connection, task_id),
-                "artifacts": {
-                    row["name"]: {"revision": row["revision"], "author": row["author"]} for row in artifacts
-                },
+                "prior_artifacts": self._model_prior_artifacts(connection, task_id),
+                "artifacts": visible,
             }
 
     def _uploads(self, connection: sqlite3.Connection, task_id: str) -> list[sqlite3.Row]:
@@ -1249,6 +1344,13 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
             deliveries.validate_writes(connection, active, [name])
+            # Hidden names never count as new files, even when guessed by a tool.
+            pin = connection.execute("SELECT revision FROM turn_artifacts WHERE turn_id=? AND name=?",
+                                     (active, name)).fetchone()
+            if pin:
+                frame = guidance.context(connection, task_id, active)
+                if self._shareable_revision(connection, task_id, name, pin[0], frame) != pin[0]:
+                    raise ValueError("Choose a different output name for this context.")
             connection.execute(
                 """
                 INSERT INTO staged_artifacts (turn_id, name, content, original) VALUES (?, ?, ?, ?)
@@ -1273,10 +1375,11 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 (active, *values),
             )
 
-    def _discard_drafts(self, connection: sqlite3.Connection, turn_id: int) -> None:
+    def _discard_drafts(self, connection: sqlite3.Connection, turn_id: int, *, keep_proposal=False) -> None:
         connection.execute("DELETE FROM staged_artifacts WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_commitments WHERE turn_id=?", (turn_id,))
-        connection.execute("DELETE FROM staged_guidance WHERE turn_id=?", (turn_id,))
+        if not keep_proposal:
+            connection.execute("DELETE FROM guidance_proposals WHERE turn_id=? AND state='staged'", (turn_id,))
         connection.execute("DELETE FROM staged_methods WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_watch_assessments WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_project_notes WHERE turn_id = ?", (turn_id,))
@@ -1295,13 +1398,23 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active = self._running_turn(connection, task_id, turn_id)
+            if step.get("type") == "guidance_context":
+                frame = guidance.context(connection, task_id, active)
+                if step.get("release"):
+                    try:
+                        guidance.check_release(frame, step)
+                    except guidance.GuidanceConflict as exc:
+                        raise RevisionConflict(str(exc)) from exc
+                if frame.get("private"):
+                    connection.execute("UPDATE turn_context SET private=1 WHERE turn_id=?", (active,))
             cursor = connection.execute(
                 "INSERT INTO run_steps (task_id, payload, turn_id) VALUES (?, ?, ?)",
                 (task_id, json.dumps(step), active),
             )
             evidence_links.record_read(connection, task_id, active, step, cursor.lastrowid)
 
-    def evidence_uses(self, source_task_id: str, name: str, revision: int | None, offset: int = 0) -> dict:
+    def evidence_uses(self, source_task_id: str, name: str, revision: int | None, offset: int = 0, *,
+                      for_model=False) -> dict:
         with self._connection() as connection:
             pending = revision is None and connection.execute("""SELECT 1 FROM pending_upload_citations
                 WHERE source_task_id=? AND source_name=? LIMIT 1""", (source_task_id, name)).fetchone()
@@ -1311,7 +1424,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             else:
                 connection.execute("BEGIN")
             result = evidence_links.uses(connection, source_task_id, name, revision, offset)
-        changes = self.evidence_changes(source_task_id, name, revision, offset)
+        changes = self.evidence_changes(source_task_id, name, revision, offset, for_model=for_model)
         result["evidence_changes"] = changes["changes"]
         result["next_offset"] = result["next_offset"] or changes["next_offset"]
         return result
@@ -1330,12 +1443,19 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             target = task_id, source["artifact"], source["revision"]
         else:
             raise ValueError("Choose an original upload, an exact saved revision, or a pinned file.")
-        result = self.evidence_uses(*target, offset)
-        for row in result["citing_revisions"] + result["indirect_review_candidates"]:
-            row["same_assignment"] = row["source_task_id"] == task_id
-            via = row.get("via", {})
-            if "source_task_id" in via:
-                via["same_assignment"] = via["source_task_id"] == task_id
+        result = self.evidence_uses(*target, offset, for_model=True)
+        # A returned evidence path is also a handle for reopening the file or claim.
+        with self._connection() as db:
+            def visible(row):
+                if "note_id" in row:
+                    return not db.execute("SELECT 1 FROM private_notes WHERE note_id=?", (row["note_id"],)).fetchone()
+                row["same_assignment"] = row["source_task_id"] == task_id
+                return self._shareable_file(db, row["source_task_id"], row["name"], row["revision"])
+
+            for key in ("citing_revisions", "indirect_review_candidates", "note_claims"):
+                result[key] = [r for r in result[key] if visible(r) and ("via" not in r or visible(r["via"]))]
+            result["related_assignments"] = [r for r in result["related_assignments"]
+                                             if not guidance.restricted(db, r["task_id"])]
         return result
 
     def source_evidence(self, task_id: str, source_ref: str) -> dict | None:
@@ -1378,11 +1498,14 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
             }
 
-    def edit_guidance(self, *, item_id, expected_revision, text, retire=False, horizon=None, commitment_ids=None):
+    def edit_guidance(self, *, item_id, expected_revision, text, retire=False, horizon=None,
+                      commitment_ids=None, scope=None):
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                return guidance.write(connection, item_id, expected_revision, text, retire,
+                if scope != ("personal" if item_id is None else None):
+                    raise ValueError("Choose personal scope for a new entry. Edits keep the existing scope.")
+                return guidance.write(connection, item_id, expected_revision, text, retire, scope=scope,
                                       horizon=horizon, commitment_ids=commitment_ids)
             except guidance.GuidanceConflict as exc:
                 raise RevisionConflict(str(exc)) from exc
@@ -1400,6 +1523,13 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             # publishing staged decisions or procedures based on incomplete evidence.
             if watch_outcome == "unavailable":
                 self._discard_drafts(connection, active)
+            # A contingent action gets no implicit publication or delivery retry.
+            # Drop the drafts now. After Save the user can continue with fresh inputs.
+            held = connection.execute("""SELECT 1 FROM guidance_proposals WHERE turn_id=?
+                                       AND state='staged' AND json_extract(payload, '$.requires_save')""",
+                                      (active,)).fetchone()
+            if held:
+                self._discard_drafts(connection, active, keep_proposal=True)
             drafts = connection.execute(
                 """
                 SELECT draft.name, draft.content, draft.original, COALESCE(pins.revision, 0) AS expected,
@@ -1452,7 +1582,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "UPDATE turns SET status = 'completed', response = ? WHERE id = ?", (response, active)
             )
             outstanding = deliveries.record_publication(connection, task_id, active)
-            if outstanding:
+            if outstanding and not held:
                 if deliveries.is_recovery(connection, active) and not drafts:
                     reason = "The recovery produced no outstanding files. Still needed: " + ", ".join(outstanding)
                     connection.execute("UPDATE turns SET status='interrupted',error=? WHERE id=?", (reason, active))
@@ -1468,7 +1598,8 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "UPDATE tasks SET status = 'completed', response = ? WHERE id = ?", (response, task_id)
             )
 
-    def fail(self, task_id: str, message: str, *, turn_id: int | None = None) -> None:
+    def fail(self, task_id: str, message: str, *, turn_id: int | None = None,
+             guidance_conflict: bool = False) -> None:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -1476,6 +1607,9 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             except InactiveTurn:
                 return
             self._discard_drafts(connection, active)
+            if guidance_conflict:
+                connection.execute("INSERT INTO run_steps(task_id,turn_id,payload) VALUES(?,?,?)",
+                                   (task_id, active, json.dumps({"type": "guidance_conflict"})))
             # Recovery errors keep the outstanding manifest available to Continue.
             status = "interrupted" if deliveries.is_recovery(connection, active) else "failed"
             connection.execute("UPDATE turns SET status=?, error=? WHERE id=?", (status, message, active))

@@ -99,7 +99,7 @@ class MorningBriefWorkflowTests(unittest.TestCase):
         self.fail(f"Timed out at {path}")
 
     def upload(self, client, request, filename):
-        return self.run_task(client, "/tasks", data={"request": request}, files=[
+        return self.run_task(client, "/tasks", data={"request": request, "personal_context": "maintain"}, files=[
             ("files", (filename, (intake.EXAMPLE / filename).read_bytes(), "text/plain")),
         ])[0]
 
@@ -187,7 +187,7 @@ class MorningBriefWorkflowTests(unittest.TestCase):
         with self.app() as restarted:
             self.assertIn(f'{first}">Last morning brief</a>', restarted.get("/commitments").text)
             self.assertEqual(restarted.get(first).status_code, 200)
-            second, outputs = self.run_task(restarted, "/tasks", data={"request": "What changed since yesterday?"})
+            second, outputs = self.run_task(restarted, BRIEF)
             snapshot = outputs["list"]
             self.assertEqual(snapshot["window"]["previous_brief_task_id"], first.rsplit("/", 1)[1])
             changed, = snapshot["changes"]

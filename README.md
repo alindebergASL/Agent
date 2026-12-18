@@ -119,17 +119,23 @@ The tests run with a model double and require no API key. The initial image buil
 
 ## Tell Agent what matters
 
-Give a preference or goal in an assignment, such as “Going forward, prioritize customer commitments when deadlines are tied.” Open **Memory** to check the saved wording, see where it came from, edit it or retire it. You can also add personal guidance directly there.
+Give a preference or goal in an assignment, such as “Going forward, prioritize customer commitments when deadlines are tied.” Review the unsaved proposal on the assignment, then choose **Save**, **Edit** or **Dismiss**. A one-time instruction needs no Save. Open **Memory** to inspect a saved revision, edit it or retire it. You can also add personal guidance directly there.
+
+Leave **Personal context** on **Preferences only** for ordinary work. Choose one goal, a planning set or the appropriate commitment option when it would help. Agent may ask you to choose, and you can decline. Free text pauses prior goal access. A requested file alone or a dedicated quantity field can keep an unchanged selection. Check the setting before sending. **Keep goals off** and **No personal context** persist until you change them. The latter also excludes personal defaults.
+
+Choose **Public research first** for external sources when personal defaults exist. Private reasoning has no public search or connected tools. After narrowing access, you can still inspect earlier answers in history. Agent may need you to restate a detail. [See how research and history work](docs/standing-guidance.md#research-and-history). If applicable guidance changes while Agent works, open the failed assignment and choose **Retry with current guidance**.
 
 For a weekly brief, try “Lead with risks for this edition only” or “Lead with risks for this and every future edition.” Open **Weekly responsibility** to see standing changes alongside the original request. [Test both cases and a change of priority in one sitting](docs/standing-guidance.md).
 
 ## Track commitments across assignments
 
-Open **My commitments** to record something you owe, track a promised delivery, change a due date, or mark an item done. To capture commitments from a meeting, attach the notes to an assignment and ask Agent to update your list. Each sourced change links back to the evidence behind it.
+Open **My commitments** to record something you owe, track a promised delivery, change a due date, or mark an item done. To capture commitments from a meeting, attach the notes to an assignment, select **Manage commitments** under **Personal context** and ask Agent to update your list. This permits changes to the shared list when the work completes. Each sourced change links back to its evidence.
+
+For advice without changes, choose **Read commitments**. To include goals, planning reminders and linked steps, choose **Goals, reminders and commitments**. Selecting one goal never grants access to the commitment list. A typed question in chat leaves the shared review window unchanged.
 
 Choose **What needs my attention today?** to see your next action, who you are waiting on, and recent changes. An attention review covers up to 20 active items and 20 changes. A commitment can stay open after the assignment that recorded it finishes. [Try the same-day meeting and follow-up](examples/commitments/README.md).
 
-Choose **What changed since yesterday?** or type that question as a new assignment to get a morning brief across your tracked commitments. It identifies what changed, which decision or action you can take now, what it unblocks, and who still owes you something.
+Choose **What changed since yesterday?** in **My commitments** or **Run morning brief** on Today for a brief across your tracked commitments. It identifies what changed, which decision or action you can take now, what it unblocks, and who still owes you something.
 
 Both reviews pick up where the last completed review left off. If the attention review covered a deadline change, the next morning brief can still put that deadline first without announcing it as a new change. If you start with a morning brief, it covers changes since the beginning of yesterday, Pacific time. Unread changes survive a restart, an interrupted review or a switch between the two views. **Last review** and **Last morning brief** reopen their respective answers.
 

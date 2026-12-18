@@ -127,7 +127,7 @@ class TodayChangeTests(unittest.TestCase):
     def test_repeated_reads_do_not_duplicate_visible_rows_or_confuse_source_and_manual_completion(self):
         for i in range(22):
             self.store.save_commitment({"title": f"Item {i}"})
-        task = self.store.submit("Morgan sent the roster.", {})
+        task = self.store.submit("Morgan sent the roster.", {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Deliver roster", "status": "done"})

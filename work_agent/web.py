@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .pdf_documents import MAX_PDF_BYTES, PdfError, is_pdf, render_page
 from . import office_documents, workbench
 from .commitment_pages import install_commitment_pages
+from .guidance import GuidanceConflict
 from .guidance_pages import install_guidance_pages
 from .note_pages import install_note_pages
 from .watch_pages import install_watch_pages
@@ -85,18 +86,29 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
             uploads = store.read_uploads(task_id)
             watch = run.get("watch")
             if watch:
+                if watch.get("subject_unavailable"):
+                    raise AssignmentError("This source cannot be shared with a watch. Choose a public source.")
                 watch["check_date_pacific"] = clock().astimezone(PACIFIC).date().isoformat()
             prior_requests = [m["content"] for m in run["prior_messages"] if m["role"] == "user"]
             search_context = [*prior_requests[-1:], *prior_requests[:1], *(Path(name).stem for name in uploads)]
             review = run["commitment_review"]
-            method_index = [] if review else store.relevant_methods(run["request"], search_context)
+            frame = run["guidance"]
+            private = frame.get("private", False)
+            access = frame.get("commitments")
+            today = now.astimezone(PACIFIC).date().isoformat()
+            # Ordinary preferences can coexist with eligible local sources.
+            # Private results must never become shared reusable procedures.
+            isolated = run["narrowed"] or review or access or frame.get("planning") or frame.get("selected_goal")
+            shared_writes = not (isolated or private)
+            method_index = [] if isolated else store.relevant_methods(run["request"], search_context)
             subject = watch.get("subject") if watch else None
             memory_request = run["request"]
             if subject and subject["kind"] == "note":
                 memory_request += "\n" + subject["scope"]
-            project_memory = {} if review else store.relevant_project_memory(memory_request, search_context)
+            project_memory = {} if isolated else store.relevant_project_memory(memory_request, search_context)
             try:
-                with (sources.open() if sources and not review else nullcontext()) as catalog:
+                external = not (private or review) or frame.get("research_first")
+                with (sources.open() if sources and external else nullcontext()) as catalog:
                     response = run_assignment(
                         model,
                         run["request"],
@@ -109,26 +121,28 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                         saved_artifacts=run["artifacts"],
                         read_saved_artifact=lambda name: store.read_run_artifact(task_id, turn_id, name),
                         prior_artifacts=run["prior_artifacts"],
-                        find_evidence_uses=lambda source, offset=0: store.find_evidence_uses(
+                        find_evidence_uses=None if isolated else lambda source, offset=0: store.find_evidence_uses(
                             task_id, source, offset
                         ),
                         read_prior_artifact=lambda reference_id: store.read_prior_text(task_id, reference_id),
                         pdf_layouts=store.pdf_layouts(task_id),
                         search_pdf_pages=store.search_pdf_pages,
-                        search_saved_work=lambda query, kind="any", paraphrases=(): store.search_saved_work(
+                        search_saved_work=None if isolated else lambda query, kind="any", paraphrases=(): store.search_saved_work(
                             task_id, query, kind, paraphrases
                         ),
-                        pin_saved_work=lambda source_task_id, name, revision: store.pin_saved_work(
+                        pin_saved_work=None if isolated else lambda source_task_id, name, revision: store.pin_saved_work(
                             task_id, source_task_id, name, revision
                         ),
                         tool_scope=tool_scope,
-                        project_note_store=store,
-                        commitments=CommitmentTools(store, task_id, turn_id, now.astimezone(PACIFIC).date().isoformat(),
-                                                    review=review, morning_brief=run["morning_brief"])
-                        if not (watch or run.get("watch_finding") or run.get("delivery_recovery")) else None,
+                        project_note_store=None if isolated and not run["evidence_answer"] else store,
+                        commitments=CommitmentTools(store, task_id, turn_id, today,
+                                                    review=review, morning_brief=run["morning_brief"],
+                                                    maintenance=access == "maintain",
+                                                    planning=access == "read" and frame["planning"])
+                        if access else None,
                         task_id=task_id,
-                        stage_project_note=lambda **fields: store.stage_project_note(task_id, turn_id, **fields),
-                        stage_repair_proposal=lambda **fields: store.stage_repair_proposal(task_id, turn_id, **fields),
+                        stage_project_note=None if not shared_writes else lambda **fields: store.stage_project_note(task_id, turn_id, **fields),
+                        stage_repair_proposal=None if not shared_writes else lambda **fields: store.stage_repair_proposal(task_id, turn_id, **fields),
                         connected_catalog=catalog,
                         watch_context=watch,
                         watch_finding=run.get("watch_finding"),
@@ -148,13 +162,13 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                             (lambda **fields: store.stage_watch_assessment(task_id, turn_id, **fields)) if watch else None
                         ),
                         observe_watch_subject=watch_subjects.observer(store, watch["subject"]) if watch and watch.get("subject") else None,
-                        change_tracker=AssignmentEvidenceChanges(store, task_id, turn_id),
+                        change_tracker=None if not shared_writes else AssignmentEvidenceChanges(store, task_id, turn_id),
                         method_index=method_index,
                         project_memory=project_memory,
-                        guidance=run["guidance"],
+                        guidance={**frame, "today": today},
                         stage_guidance=lambda **fields: store.stage_guidance(task_id, turn_id, **fields),
-                        read_method=store.get_method,
-                        stage_method=lambda title, scope, procedure, evidence: store.stage_method(
+                        read_method=None if isolated else store.get_method,
+                        stage_method=None if not shared_writes else lambda title, scope, procedure, evidence: store.stage_method(
                             task_id, title, scope, procedure, evidence, turn_id=turn_id,
                         ),
                     )
@@ -162,13 +176,14 @@ def work_pending(store, model, wake, stop, turn_lock, clock, sources=None, *, wo
                 store.wait_for_evidence(task_id, pause.question, turn_id=turn_id,
                                         source_tool=pause.source_tool, condition=pause.condition, now=clock())
             except NeedsUserInput as pause:
-                store.wait_for_input(task_id, pause.question, turn_id=turn_id)
+                store.wait_for_input(task_id, pause.question, turn_id=turn_id, input_type=pause.input_type)
             else:
                 store.complete(task_id, response, turn_id=turn_id, guidance_snapshot=run["guidance"])
         except InactiveTurn:
             continue
         except (AssignmentError, RevisionConflict) as exc:
-            store.fail(task_id, str(exc), turn_id=turn_id)
+            store.fail(task_id, str(exc), turn_id=turn_id,
+                       guidance_conflict=isinstance(exc.__cause__, GuidanceConflict))
         except Exception:
             logger.exception("Assignment %s failed", task_id)
             store.fail(task_id, "The assignment encountered an application error.", turn_id=turn_id)
@@ -226,6 +241,13 @@ async def read_form_uploads(form: FormData) -> dict[str, bytes]:
                 raise ValueError("Upload PDFs or UTF-8 text files, such as CSV or Markdown.")
         uploads[name] = data
     return uploads
+
+
+def form_context(form):
+    values = form.getlist("personal_context")
+    if len(values) > 1 or values and not isinstance(values[0], str):
+        raise ValueError("Choose one personal context setting.")
+    return values[0] if values else None
 
 
 def form_turn_id(form: FormData) -> int:
@@ -299,7 +321,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
     install_note_pages(app, store, templates, check_form_origin, check_form_size)
     install_watch_pages(app, store, templates, check_form_origin, check_form_size, wake, clock, model is not None)
 
-    def render_index(request, *, prior_revision=None, error=None, draft="", status_code=200):
+    def render_index(request, *, prior_revision=None, error=None, draft="", status_code=200, draft_context=None):
         return templates.TemplateResponse(
             request=request,
             name="index.html",
@@ -307,7 +329,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
                 **store.home(clock()), "enabled": model is not None, "error": error, "draft": draft,
                 "display_name": os.environ.get("WORK_AGENT_DISPLAY_NAME", "").strip()[:40],
                 "workbench_enabled": workbench_enabled,
-                "prior_revision": prior_revision,
+                "prior_revision": prior_revision, "draft_context": draft_context,
                 "watch_attention": store.watch_attention(),
             },
             status_code=status_code,
@@ -413,18 +435,23 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
                                 error="The upload is too large or has no content length.", status_code=413)
 
         draft = ""
+        choice = None
         try:
             async with request.form(
-                max_files=MAX_FILES, max_fields=1, max_part_size=MAX_REQUEST_CHARS * 4
+                max_files=MAX_FILES, max_fields=2, max_part_size=MAX_REQUEST_CHARS * 4
             ) as form:
+                choice = form_context(form)
                 draft = form.get("request", "")
                 prompt = assignment_request(draft)
                 uploads = await read_form_uploads(form)
-            task_id = await asyncio.to_thread(store.submit, prompt, uploads, prior_revision=prior_revision)
+            task_id = await asyncio.to_thread(store.submit, prompt, uploads, prior_revision=prior_revision,
+                                              personal_context=choice)
         except HTTPException as exc:
-            return render_index(request, prior_revision=prior_revision, draft=draft, error=exc.detail, status_code=400)
+            return render_index(request, prior_revision=prior_revision, draft=draft, draft_context=choice,
+                                error=exc.detail, status_code=400)
         except ValueError as exc:
-            return render_index(request, prior_revision=prior_revision, draft=draft, error=str(exc), status_code=400)
+            return render_index(request, prior_revision=prior_revision, draft=draft, draft_context=choice,
+                                error=str(exc), status_code=400)
 
         wake.set()
         return RedirectResponse(request.url_for("assignment", task_id=task_id), status_code=303)
@@ -460,7 +487,8 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         return await submit_assignment(request, (task_id, name, None))
 
     def render_assignment(
-        request, task_id, *, draft="", error=None, reply_to=None, correction_draft="", control_error=None, status_code=200,
+        request, task_id, *, draft="", error=None, reply_to=None, correction_draft="", control_error=None,
+        status_code=200, draft_context=None,
     ):
         task = store.get_task(task_id)
         if task is None:
@@ -469,9 +497,11 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         status_label, activity = assignment_activity(task)
         return templates.TemplateResponse(
             request=request,
-            name="task.html",
+            name="task.html", headers={"Cache-Control": "no-store"},
             context={
                 "task": task,
+                "context_goals": [i for i in store.list_guidance() if i.get("horizon") and not i["retired"]],
+                "draft_context": draft_context,
                 "status_label": status_label,
                 "activity": activity,
                 "follow_up_enabled": model is not None,
@@ -494,38 +524,48 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             return render_assignment(request, task_id, error="Configure a model to continue an assignment.", status_code=503)
 
         draft = ""
-        expected = None
+        expected = choice = None
         try:
             async with request.form(
-                max_files=MAX_FILES, max_fields=2 if answering else 1, max_part_size=MAX_REQUEST_CHARS * 4,
+                max_files=MAX_FILES, max_fields=4 if answering else 3, max_part_size=MAX_REQUEST_CHARS * 4,
             ) as form:
-                if answering:
+                choice = form_context(form)
+                if answering or "turn_id" in form:
                     expected = form_turn_id(form)
                 value = form.get("request", "")
                 if isinstance(value, str):
                     draft = value
                 uploads = await read_form_uploads(form)
+                quantity = form.get("quantity", "")
+                if len(form.getlist("quantity")) > 1 or not isinstance(quantity, str):
+                    raise ValueError("Supply a single quantity.")
+                file_only = bool(uploads and not draft.strip() and not quantity)
                 if answering and isinstance(value, str) and not value.strip():
-                    if not uploads:
+                    if not uploads and not quantity and choice is None:
                         raise ValueError("Enter an answer or attach the requested file.")
-                    prompt = "I attached the requested source files."
+                    prompt = ""
                 else:
                     prompt = assignment_request(value)
         except (HTTPException, ValueError) as exc:
             error = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return render_assignment(request, task_id, draft=draft, reply_to=expected, error=error, status_code=400)
+            return render_assignment(request, task_id, draft=draft, reply_to=expected, draft_context=choice,
+                                     error=error, status_code=400)
         try:
             if answering:
                 await asyncio.to_thread(store.answer, task_id, expected, prompt, uploads,
-                                        workbench_enabled=workbench_enabled)
+                                        workbench_enabled=workbench_enabled, personal_context=choice,
+                                        quantity=quantity, file_only=file_only)
             else:
-                await asyncio.to_thread(store.follow_up, task_id, prompt, uploads)
+                await asyncio.to_thread(store.follow_up, task_id, prompt, uploads,
+                                        personal_context=choice, expected_turn_id=expected)
         except KeyError:
             raise HTTPException(404, "Assignment not found.") from None
         except PdfError as exc:
-            return render_assignment(request, task_id, draft=draft, reply_to=expected, error=str(exc), status_code=400)
+            return render_assignment(request, task_id, draft=draft, reply_to=expected, draft_context=choice,
+                                     error=str(exc), status_code=400)
         except (ValueError, InactiveTurn) as exc:
-            return render_assignment(request, task_id, draft=draft, reply_to=expected, error=str(exc), status_code=409)
+            return render_assignment(request, task_id, draft=draft, reply_to=expected, draft_context=choice,
+                                     error=str(exc), status_code=409)
         wake.set()
         return RedirectResponse(request.url_for("assignment", task_id=task_id), status_code=303)
 
@@ -550,27 +590,31 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
             )
 
         draft = ""
+        choice = None
         try:
             async with request.form(
-                max_files=0, max_fields=2 if correction else 1, max_part_size=MAX_REQUEST_CHARS * 4,
+                max_files=0, max_fields=3 if correction else 1, max_part_size=MAX_REQUEST_CHARS * 4,
             ) as form:
                 expected_turn_id = form_turn_id(form)
                 args = (task_id, expected_turn_id)
                 if correction:
+                    choice = form_context(form)
                     value = form.get("request", "")
                     if isinstance(value, str):
                         draft = value
-                    args += (assignment_request(value),)
+                    args += (assignment_request(value), choice)
         except (HTTPException, ValueError) as exc:
             error = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return render_assignment(request, task_id, correction_draft=draft, control_error=error, status_code=400)
+            return render_assignment(request, task_id, correction_draft=draft, draft_context=choice,
+                                     control_error=error, status_code=400)
 
         try:
             await asyncio.to_thread(apply_turn_control, action, *args)
         except KeyError:
             raise HTTPException(404, "Assignment not found.") from None
         except (InactiveTurn, ValueError) as exc:
-            return render_assignment(request, task_id, correction_draft=draft, control_error=str(exc), status_code=409)
+            return render_assignment(request, task_id, correction_draft=draft, draft_context=choice,
+                                     control_error=str(exc), status_code=409)
         wake.set()
         return RedirectResponse(request.url_for("assignment", task_id=task_id), status_code=303)
 

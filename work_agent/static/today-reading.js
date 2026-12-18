@@ -74,7 +74,7 @@
     panel.querySelector(".return-warning")?.remove();
     panel.querySelectorAll(".saved-brief, [data-current-brief]").forEach(el => el.hidden = !current);
     if (current) return true;
-    const draft = Array.from(document.querySelectorAll("textarea, input[type=file]"))
+    const draft = Array.from(document.querySelectorAll("textarea, input[type=file], input[name=quantity]"))
       .some(input => input.value);
     if (version && !draft && location.pathname === "/") {
       location.reload();

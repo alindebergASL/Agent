@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
+from tests.proposal_fixture import save_proposal
 from tests.quote_fixture import answer, call, tool_outputs
 from tests.test_saved_methods import complete, current_input
 from work_agent.scheduling import PACIFIC, utc_now
@@ -29,9 +30,9 @@ class GoalModel:
         outputs = tool_outputs(history)
         if self.current["request"] == REQUEST:
             if "save" not in outputs:
-                return complete(call("save", "stage_guidance", scope="personal", action="save",
+                return complete(call("save", "propose_guidance", scope="personal", action="save",
                                      excerpt=REQUEST, horizon="short", item_id=None, expected_revision=None))
-            return complete(answer("Saved."))
+            return complete(answer("Ready for review."))
         if self.available != {"read_commitments"}:
             return complete(answer("Ready."))
         if "read" not in outputs:
@@ -72,7 +73,9 @@ class GoalJourneyTests(unittest.TestCase):
     def test_goal_only_brief_and_personal_capture_survive_restart(self):
         with self.app() as client:
             path, outputs = self.run_task(client, "/tasks", request=REQUEST)
-            self.assertEqual(outputs["save"]["staged_guidance"]["horizon"], "short")
+            self.assertEqual(outputs["save"]["unsaved_proposal"]["horizon"], "short")
+            self.assertEqual(self.store.list_guidance(), [])
+            save_proposal(client, path)
             self.assertIn(path + "#turn-", client.get("/memory/1").text)
         with self.app() as client:
             home = client.get("/").text
@@ -105,9 +108,9 @@ class GoalJourneyTests(unittest.TestCase):
                 ("My long-term goal is to test. Wait for approval.", "My long-term goal is to test. Wait for approval."),
                 ("Remember my long-term goal is to teach if funded.", "Teach if funded"),
             ):
-                self.assertEqual(client.post("/memory", data=dict(text=text, horizon="long")).status_code, 200)
+                self.assertEqual(client.post("/memory", data=dict(scope="personal", text=text, horizon="long")).status_code, 200)
                 self.assertIn(f">{label}</a>", client.get("/").text)
-                self.run_task(client, "/tasks", request="What should I focus on?")
+                self.run_task(client, "/tasks", request="What should I focus on?", personal_context="planning")
                 self.assertEqual(self.model.current["guidance"]["items"][-1]["text"], text)
             self.assertEqual(self.store.commitments_snapshot()["items"], [])
 
@@ -115,7 +118,7 @@ class GoalJourneyTests(unittest.TestCase):
         with patch.dict(os.environ, {"WORK_AGENT_DISPLAY_NAME": "Taylor"}), self.app() as client:
             self.assertIn("Taylor", client.get("/").text)
             client.post("/commitments", data=dict(title="Prepare forum agenda", status="open", owner="Alex"))
-            client.post("/memory", data=dict(text="Run the forum", horizon="short", commitment_ids=["1"]))
+            client.post("/memory", data=dict(scope="personal", text="Run the forum", horizon="short", commitment_ids=["1"]))
             for endpoint in ("/commitments/morning-brief", "/commitments/review"):
                 with self.subTest(endpoint=endpoint):
                     _, outputs = self.run_task(client, endpoint)
@@ -139,7 +142,7 @@ class GoalJourneyTests(unittest.TestCase):
             for item in (agenda, dict(title="Approve pilot plan", status="open", owner="Alex", due_date=later),
                          dict(title="Send feedback", status="waiting", owner="Morgan")):
                 self.assertEqual(client.post("/commitments", data=item).status_code, 200)
-            self.assertEqual(client.post("/memory", data=dict(
+            self.assertEqual(client.post("/memory", data=dict(scope="personal",
                 text="Launch the pilot", horizon="short", commitment_ids=["2"])).status_code, 200)
             first, outputs = self.run_task(client, brief)
             self.assertEqual(len(outputs["read"]["changes"]), 3)
@@ -158,7 +161,13 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertIn(f'{first}">Last morning brief</a>', listing)
             self.assertIn(f'{review}">Last review</a>', listing)
             self.assertIn("last attention review", listing)
-            second, outputs = self.run_task(client, "/tasks", request="What changed since yesterday?")
+            for request in ("What changed since yesterday?", "What has changed since yesterday?"):
+                _, outputs = self.run_task(client, "/tasks", request=request)
+                self.assertEqual(self.model.current["request"], request)
+                self.assertNotIn("read_commitments", self.model.available)
+                self.assertFalse(self.model.current.get("guidance", {}).get("items"))
+                self.assertNotIn("read", outputs)
+            second, outputs = self.run_task(client, brief)
             page = outputs["read"]
             self.assertTrue(review.endswith(page["window"]["previous_attention_task_id"]))
             self.assertIsNone(page["window"]["previous_brief_task_id"])
@@ -168,7 +177,7 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertEqual(items[1]["due_date"], page["today"])
             self.assertEqual((items[3]["owner"], items[3]["status"]), ("Morgan", "waiting"))
             self.assertEqual(page["goals"][0]["coverage"], "all_done")
-            self.assertEqual(self.model.current["request"], "What changed since yesterday?")
+            self.assertIn("attention first", self.model.current["request"])
             self.assertIn("first sentence", self.model.instructions)
             self.assertIn("even if unchanged", self.model.instructions)
             self.assertEqual(page["goals"][0]["links"][0]["completion_basis"], status["completion_basis"])
@@ -198,15 +207,15 @@ class GoalJourneyTests(unittest.TestCase):
                     title=title, status=status, owner="Morgan" if status == "waiting" else "Alex")).status_code, 200)
             for text, horizon, ids in (("Launch pilot", "short", [1]), ("Expand pilots", "medium", [2]),
                                        ("Build a community", "long", [])):
-                added = client.post("/memory", data=dict(text=text, horizon=horizon, commitment_ids=ids))
+                added = client.post("/memory", data=dict(scope="personal", text=text, horizon=horizon, commitment_ids=ids))
                 self.assertEqual(added.status_code, 200)
-            client.post("/memory", data={"text": "Use short paragraphs."})
+            client.post("/memory", data={"scope": "personal", "text": "Use short paragraphs."})
             home = client.get("/").text
             self.assertIn("Waiting on Morgan", home)
             self.assertNotIn("Use short paragraphs.", home)
             self.assertIn("No linked step", home)
             before = self.store.commitments_snapshot()["items"]
-            self.run_task(client, "/tasks", request="What should I focus on?")
+            self.run_task(client, "/tasks", request="What should I focus on?", personal_context="planning")
             personal = self.model.current["guidance"]["items"]
             self.assertEqual([item.get("horizon") for item in personal], ["short", "medium", "long", None])
             self.assertNotIn("commitment_ids", str(personal))
@@ -267,13 +276,13 @@ class GoalJourneyTests(unittest.TestCase):
         self.store.initialize()
         self.store.save_commitment({"title": "Approve the pilot", "status": "done"})
         confirmation = "Morgan sent the notes."
-        task = self.store.submit(confirmation, {})
+        task = self.store.submit(confirmation, {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Send the notes", "status": "done"},
                                     source_excerpt=confirmation)
         self.store.complete(task, "Recorded.", turn_id=turn)
-        self.store.edit_guidance(item_id=None, expected_revision=None, text="Start the pilot",
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Start the pilot",
                                  horizon="short", commitment_ids=[1, 2])
         for item_id in (1, 2):
             self.store.save_commitment({"owner": "Alex"}, item_id=item_id, expected_revision=1)
@@ -304,7 +313,7 @@ class GoalJourneyTests(unittest.TestCase):
         self.store.save_commitment({"title": "Ask for feedback", "status": "waiting", "owner": "Morgan"})
         self.store.save_commitment({"title": "Write checklist", "status": "open"})
         self.store.save_commitment({"title": "Approve <plan>", "status": "open"})
-        self.store.edit_guidance(item_id=None, expected_revision=None, text="Launch the pilot",
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Launch the pilot",
                                  horizon="short", commitment_ids=[1, 2, 3])
         with self.app() as client:
             self.assertEqual(client.post("/commitments/3/complete", data={"expected_revision": 1}).status_code, 200)
@@ -325,9 +334,9 @@ class GoalJourneyTests(unittest.TestCase):
             draft = dict(text="Run a pilot", horizon="short", commitment_ids=["1"])
             for bad in (dict(horizon="later"), dict(horizon=""), dict(commitment_ids=["1", "1"]),
                         dict(commitment_ids=["-1"]), dict(commitment_ids=["999"]), dict(commitment_ids=["1.0"])):
-                self.assertEqual(client.post("/memory", data={**draft, **bad}).status_code, 422)
+                self.assertEqual(client.post("/memory", data={"scope": "personal", **draft, **bad}).status_code, 422)
             self.assertEqual(self.store.list_guidance(), [])
-            self.assertIn('value="1" checked', client.post("/memory", data=draft).text)
+            self.assertIn('value="1" checked', client.post("/memory", data={"scope": "personal", **draft}).text)
             self.assertEqual(client.post("/memory/1", data={**draft, "expected_revision": 1,
                                                            "horizon": "long"}).status_code, 200)
             stale = client.post("/memory/1", data={**draft, "expected_revision": 1, "text": "<unsaved>"})

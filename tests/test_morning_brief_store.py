@@ -153,7 +153,8 @@ class MorningBriefStoreTests(unittest.TestCase):
     def test_source_heading_is_a_bounded_excerpt_for_contextual_project_names(self):
         header = "Harbor office modernization — " + "Scope " * 80
         file = "notes.txt"
-        task = self.store.submit("Track the decision", {file: (header + "\nApprove the move").encode()})
+        task = self.store.submit("Track the decision", {file: (header + "\nApprove the move").encode()},
+                                 personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Approve the move"}, source_file=file, source_line=2)
@@ -165,18 +166,27 @@ class MorningBriefStoreTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_first_line"], header[:240])
         self.assertEqual(rows[0]["source_context"], "Approve the move")
 
-    def test_typed_question_enters_the_same_read_only_brief_when_there_is_no_other_subject(self):
-        typed = "WHAT changed since yesterday"
-        task = self.store.submit(typed, {})
+    def test_only_the_formal_action_starts_a_morning_brief(self):
+        for typed in ("What changed since yesterday?", "What has changed since yesterday?", "WHAT changed since yesterday"):
+            task = self.store.submit(typed, {})
+            self.assertEqual(self.store.claim(), task)
+            run = self.store.get_run(task)
+            self.assertEqual(run["request"], typed)
+            self.assertFalse(run["morning_brief"])
+            self.assertFalse(run["commitment_review"])
+            self.store.complete(task, "Ordinary answer.")
+        with self.store._connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commitment_reviews").fetchone()[0], 0)
+
+        task = self.store.start_commitment_review("morning")
         self.assertEqual(self.store.claim(), task)
         run = self.store.get_run(task)
-        self.assertEqual(run["request"], typed)
         self.assertTrue(run["morning_brief"])
         with self.assertRaisesRegex(ValueError, "read-only"):
             self.store.stage_commitment(task, run["turn_id"], {"title": "Unexpected write"})
         self.store.complete(task, "Checked.")
 
-        # A file or pinned artifact gives the same question a different subject.
+        # Files and pinned artifacts also leave the review window alone.
         upload_task = self.store.submit("What changed since yesterday?", {"notes.txt": b"A source"})
         self.assertEqual(self.store.claim(), upload_task)
         self.assertFalse(self.store.get_run(upload_task)["commitment_review"])
@@ -192,7 +202,7 @@ class MorningBriefStoreTests(unittest.TestCase):
 
     def test_manual_completion_retains_promise_without_turning_it_into_confirmation(self):
         promise = "Lee will deliver a proposal."
-        task = self.store.submit(promise, {})
+        task = self.store.submit(promise, {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Deliver proposal", "owner": "Lee"},
@@ -215,7 +225,8 @@ class MorningBriefStoreTests(unittest.TestCase):
         heading = "Transit dispatch"
         promise = "Lee will approve the route."
         dependency = "Until approval, the drivers cannot receive the route."
-        task = self.store.submit("Track the approval", {"plan.txt": f"{heading}\n{promise} {dependency}".encode()})
+        task = self.store.submit("Track the approval", {"plan.txt": f"{heading}\n{promise} {dependency}".encode()},
+                                 personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Approve route", "status": "waiting"},
@@ -225,7 +236,7 @@ class MorningBriefStoreTests(unittest.TestCase):
         self.review("morning", saved["sequence"])
 
         confirmation = "Lee approved the route."
-        task = self.store.submit(confirmation, {})
+        task = self.store.submit(confirmation, {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"status": "done"}, item_id=1, expected_revision=2,

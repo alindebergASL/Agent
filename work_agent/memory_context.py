@@ -73,7 +73,8 @@ def match_notes(connection, request, activate):
     # Quote whole tokens so user strings cannot become FTS syntax.
     expression = " OR ".join(f'"{term}"' for term in sorted(words))
     named = named_scopes(connection.execute(
-        "SELECT rowid AS id,scope FROM current_note_search WHERE current_note_search MATCH ?",
+        """SELECT rowid AS id,scope FROM current_note_search WHERE current_note_search MATCH ?
+           AND NOT EXISTS (SELECT 1 FROM private_notes p WHERE p.note_id=current_note_search.rowid)""",
         ("scope:(" + expression + ")",),
     ), request)
     sql = """
@@ -81,7 +82,8 @@ def match_notes(connection, request, activate):
         JOIN project_notes n ON n.id=current_note_search.rowid
         JOIN project_note_revisions r ON r.note_id=n.id AND r.revision=(
             SELECT MAX(h.revision) FROM project_note_revisions h WHERE h.note_id=n.id)
-        WHERE current_note_search MATCH ?"""
+        WHERE current_note_search MATCH ?
+          AND NOT EXISTS (SELECT 1 FROM private_notes p WHERE p.note_id=n.id)"""
     parameters = [expression]
     if named:
         sql += " AND n.id IN (SELECT value FROM json_each(?))"
@@ -116,7 +118,7 @@ def select(connection, request, context, changes_for_claims):
         note_url = f"/notes/{row['id']}?revision={revision}"
         metadata = {"scope": scope, "revision": revision, "note_url": note_url}
         if explicit:
-            alerts = changes_for_claims(claims)
+            alerts = changes_for_claims(claims, for_model=True)
             by_claim = {}
             for alert in alerts.get("changes", []):
                 by_claim.setdefault(alert["claim_number"], []).append(alert)

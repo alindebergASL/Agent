@@ -1,5 +1,5 @@
 {% macro scope(item) -%}
-  {%- if item.scope == "personal" -%}Personal{% if item.horizon %} · {{ item.horizon|capitalize }}-term goal{% endif %}
+  {%- if item.scope == "personal" -%}Personal{% if item.horizon %} · {{ item.horizon|capitalize }}-term goal{% elif item.reminder %} · Planning reminder{% endif %}
   {%- elif item.scope == "responsibility" -%}This responsibility · future editions
   {%- else -%}This assignment only
   {%- endif -%}
@@ -16,9 +16,10 @@
 
 {% macro goal_fields(draft) %}
 <div class="goal-editor">
-  <label for="horizon">Time horizon</label>
+  <label for="horizon">How to use this memory</label>
   <select id="horizon" name="horizon">
-    <option value="">Preference or priority</option>
+    <option value="">Preference or priority for all work</option>
+    <option value="reminder"{% if draft.reminder or draft.horizon == 'reminder' %} selected{% endif %}>Planning reminder only</option>
     {% for horizon in horizons %}
     <option value="{{ horizon }}"{% if draft.horizon == horizon %} selected{% endif %}>{{ horizon|capitalize }}-term goal</option>
     {% endfor %}

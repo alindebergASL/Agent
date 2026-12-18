@@ -41,7 +41,9 @@ def ranked_methods(connection: sqlite3.Connection, query: str) -> list[dict]:
         return []
     return [dict(row) for row in connection.execute("""
         SELECT m.id, m.title, m.scope FROM method_search JOIN saved_methods m ON m.id = method_search.rowid
-        WHERE method_search MATCH ? ORDER BY bm25(method_search, 1.0, 2.0), m.id
+        WHERE method_search MATCH ?
+          AND NOT EXISTS (SELECT 1 FROM private_turns p WHERE p.task_id=m.source_task_id)
+        ORDER BY bm25(method_search, 1.0, 2.0), m.id
     """, (expression,))]
 
 

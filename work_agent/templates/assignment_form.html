@@ -1,3 +1,4 @@
+{% from "personal_context.html" import picker with context %}
 <section class="panel" id="compose">
   <h2>New assignment</h2>
   {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
@@ -23,6 +24,7 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
       </button>
     </div>
+    {{ picker() }}
     <details class="attachments"{% if error %} open{% endif %}>
       <summary>Attach files to new assignment<span id="file-count"></span></summary>
       <label class="sr-only" for="files">Supporting files</label>

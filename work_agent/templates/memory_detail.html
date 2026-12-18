@@ -14,7 +14,7 @@
     <summary>Your unsaved changes</summary>
     <p class="prose">{{ unsaved.text }}</p>
     {% if unsaved.horizon is defined %}
-      <p>{{ unsaved.horizon|capitalize ~ '-term goal' if unsaved.horizon else 'Ordinary guidance' }}
+      <p>{{ 'Planning reminder' if unsaved.horizon == 'reminder' else unsaved.horizon|capitalize ~ '-term goal' if unsaved.horizon else 'Ordinary guidance' }}
         · Linked commitments {{ unsaved.commitment_ids|join(', ') or 'none' }}</p>
     {% endif %}
   </details>
@@ -26,8 +26,12 @@
   <p>Limited to <a href="{{ url_for('assignment', task_id=item.task_id) }}">this assignment</a> and its follow-ups. Later editions are separate assignments.</p>
   {% elif item.scope == "responsibility" %}
   <p>Applies to schedule {{ item.schedule_id }}, including future runs of this responsibility.</p>
+  {% elif item.horizon %}
+  <p>Available for personal planning and reviews. Select Goal #{{ item.id }} in Personal context to use it for an assignment.</p>
+  {% elif item.reminder %}
+  <p>Available for personal planning and reviews only.</p>
   {% else %}
-  <p>Available to Agent across assignments, recurring work and commitment reviews.</p>
+  <p>Available to Agent by default across assignments, recurring work and commitment reviews.</p>
   {% endif %}
   <form action="{{ url_for('edit_memory', item_id=item.id) }}" method="post">
     <input type="hidden" name="expected_revision" value="{{ item.revision }}">
@@ -49,6 +53,7 @@
     <h3>Revision {{ row.revision }} · {{ 'Retired' if row.retired else 'Saved' }}</h3>
     <p class="help">{{ format_pacific(row.updated_at) }}</p>
     <p class="prose">{{ row.text }}</p>
+    {% if row.reminder %}<p class="help">Planning reminder</p>{% endif %}
     {% if row.horizon %}
     <p class="help">{{ row.horizon|capitalize }}-term goal · {{ 'Links at this revision' if row.links else 'No linked commitments' }}</p>
     {% for link in row.links %}

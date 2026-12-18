@@ -64,21 +64,57 @@ def answer_context(db, turn_id):
               AND id<=? AND kind!='continuation' ORDER BY id DESC LIMIT 1
         )
         SELECT 1 FROM origin WHERE kind='answer' AND EXISTS (
+            SELECT 1 FROM delivery_files WHERE turn_id=?
+        ) AND EXISTS (
             SELECT 1 FROM delivery_files WHERE turn_id=(
                 SELECT MAX(id) FROM turns WHERE task_id=origin.task_id AND id<origin.id
             )
         )
-    """, (turn_id, turn_id)).fetchone()
+    """, (turn_id, turn_id, turn_id)).fetchone()
     return _targets(db, turn_id) if inherited else None
 
 
 def inherit(db, previous, turn_id, recovery):
+    # Model-chosen filenames may quote personal material. Keep the prior
+    # manifest in history when the user switches away from its private scope.
+    if not db.execute("""
+        SELECT 1 FROM turn_context old JOIN turn_context current ON current.turn_id=?
+        WHERE old.turn_id=? AND (old.private=0 OR old.choice=current.choice)
+    """, (turn_id, previous)).fetchone():
+        return
     # Snapshot the obligations so a correction or new follow-up starts fresh and
     # the previous turn's receipts keep describing exactly what it produced.
     db.execute("""INSERT INTO delivery_files(turn_id,name,saved_revision)
         SELECT ?,name,saved_revision FROM delivery_files WHERE turn_id=?""", (turn_id, previous))
     if recovery or is_recovery(db, previous):
         db.execute("INSERT INTO delivery_recoveries(turn_id) VALUES(?)", (turn_id,))
+
+
+def recheck_inherited(db, task_id, turn_id):
+    # An unchanged setting can release less after a personal edit while
+    # queued. Withdraw only the copied names, keeping fresh requests intact.
+    if not db.execute("SELECT 1 FROM delivery_files WHERE turn_id=?", (turn_id,)).fetchone():
+        return False
+    # Continue can follow an interruption before the first model request.
+    # Check earlier releases for this request, including across such gaps.
+    removed = db.execute("""
+        DELETE FROM delivery_files WHERE turn_id=? AND name IN (
+            SELECT f.name FROM delivery_files f JOIN run_steps s ON s.turn_id=f.turn_id
+            JOIN json_each(s.payload,'$.items') item
+            JOIN guidance_revisions g ON g.id=json_extract(item.value,'$.id')
+            WHERE s.task_id=? AND f.turn_id<? AND f.turn_id>=(
+                SELECT MAX(id) FROM turns WHERE task_id=? AND id<=? AND kind IN ('initial','follow-up','correction'))
+              AND json_extract(s.payload,'$.type')='guidance_context'
+              AND g.scope='personal' AND g.revision>json_extract(item.value,'$.revision')
+              AND (g.retired OR g.text!=json_extract(item.value,'$.text') OR NOT EXISTS (
+                  SELECT 1 FROM goal_revisions h WHERE h.id=g.id AND h.revision=g.revision
+                    AND h.horizon=json_extract(item.value,'$.horizon')))
+        )
+    """, (turn_id, task_id, turn_id, task_id, turn_id)).rowcount
+    if not removed or not is_recovery(db, turn_id):
+        return False
+    db.execute("DELETE FROM delivery_recoveries WHERE turn_id=?", (turn_id,))
+    return True
 
 
 def add_requested_outputs(db, turn_id, request, uploads, workbench_enabled):

@@ -131,6 +131,10 @@ li + li { margin-top: .2rem; }
 .entries form { flex-shrink: 0; }
 
 .memory-change { margin-top: .75rem; padding: .7rem 1rem; background: var(--paper); border-left: .2rem solid var(--accent); }
+.memory-proposal { border-left-color: #967434; background: #fffaf0; overflow-wrap: anywhere; }
+.memory-proposal p { font-size: .92rem; font-weight: 600; margin: .85rem 0 .2rem; }
+.memory-proposal .goal-choices { background: var(--surface); margin-bottom: .7rem; }
+.memory-proposal .watch-controls { margin: 1rem 0 .5rem; }
 .memory-add { margin-top: 1rem; }
 .memory-add summary, .memory-context summary, .csv-calculations summary { color: var(--accent); cursor: pointer; }
 .csv-calculations { margin-top: .75rem; overflow-wrap: anywhere; }
@@ -155,3 +159,17 @@ li + li { margin-top: .2rem; }
 .goal-choices label + label { border-top: 1px solid var(--line); }
 .goal-choices input { flex-shrink: 0; margin-top: .3rem; width: 1rem; height: 1rem; accent-color: var(--accent); }
 .goal-choices small { display: block; font-weight: 400; color: var(--soft); }
+
+.context-picker, .quantity { margin: .5rem 0 .85rem; }
+.context-picker label, .quantity {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; font-size: .9rem; color: var(--soft);
+}
+.context-picker select, .quantity input {
+  width: min(100%, 19rem); min-width: 0; min-height: 2.75rem; padding: .45rem .6rem;
+  font: 400 1rem Inter, sans-serif; border: 1px solid #9ca896; border-radius: .5rem;
+  background: var(--surface); color: var(--ink); text-overflow: ellipsis;
+}
+.quantity input { width: min(100%, 10rem); }
+.context-picker .help { overflow-wrap: anywhere; }
+.context-picker .help:empty { display: none; }
+#compose .context-picker { margin-bottom: 0; }

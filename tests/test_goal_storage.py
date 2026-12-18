@@ -14,14 +14,14 @@ class GoalStorageTests(unittest.TestCase):
 
     def edit(self, text, revision=None, **fields):
         return self.store.edit_guidance(item_id=1 if revision else None, expected_revision=revision,
-                                        text=text, **fields)
+                                        scope=None if revision else "personal", text=text, **fields)
 
     def active(self):
         with self.store._connection() as db:
             return guidance.active_goals(db)
 
-    def start(self, text):
-        task = self.store.submit(text, {})
+    def start(self, text, selection="default"):
+        task = self.store.submit(text, {}, personal_context=selection)
         self.assertEqual(self.store.claim(), task)
         run = self.store.get_run(task)
         self.task, self.turn = task, run["turn_id"]
@@ -30,6 +30,11 @@ class GoalStorageTests(unittest.TestCase):
     def stage(self, excerpt, revision=None, *, action="save", scope="personal", horizon=None):
         return self.store.stage_guidance(self.task, self.turn, scope=scope, action=action, excerpt=excerpt,
                                          item_id=1 if revision else None, expected_revision=revision, horizon=horizon)
+
+    def save(self):
+        self.store.complete(self.task, "Ready for review.")
+        draft, = self.store.get_task(self.task)["guidance_proposals"]
+        self.store.resolve_guidance_proposal(self.task, draft["id"], draft["token"], "save")
 
     def test_goal_edits_pin_history_and_planning_follows_current_links(self):
         first = self.store.save_commitment({"title": "Approve pilot", "owner": "Andrew"})
@@ -42,6 +47,9 @@ class GoalStorageTests(unittest.TestCase):
                          ("id", "revision", "title", "status", "owner", "due_date")})
         self.assertEqual(self.store.guidance_history(1), [original])
         snapshot = self.start("Prepare something unrelated.")
+        self.assertEqual(snapshot["items"], [])
+        self.store.complete(self.task, "Done.", guidance_snapshot=snapshot)
+        snapshot = self.start("Use my pilot goal.", "goal:1:1")
         self.assertEqual(snapshot["items"], self.store.list_guidance())
         self.assertEqual(snapshot["items"][0], {k: v for k, v in original.items() if k != "links"})
         self.store.save_commitment({"title": "Notes delivered", "status": "done", "due_date": "2026-12-11"},
@@ -114,10 +122,10 @@ class GoalStorageTests(unittest.TestCase):
         self.edit("Launch pilot.", horizon="short", commitment_ids=[1, 2])
         self.store.save_commitment({"status": "done"}, item_id=1, expected_revision=1)
         confirmation = "Riley delivered the notes."
-        self.start(confirmation)
+        self.start(confirmation, "maintain")
         self.store.stage_commitment(self.task, self.turn, {"status": "done"}, item_id=2,
                                     expected_revision=1, source_excerpt=confirmation)
-        self.store.complete(self.task, "Saved.", turn_id=self.turn)
+        self.store.complete(self.task, "Recorded.", turn_id=self.turn)
         for item_id in (1, 2):
             self.store.save_commitment({"owner": "Riley"}, item_id=item_id, expected_revision=2)
         for i in range(commitments.BRIEF_DONE_LIMIT):
@@ -147,12 +155,12 @@ class GoalStorageTests(unittest.TestCase):
             db.execute("UPDATE guidance_revisions SET updated_at=86400 WHERE id=1")
         self.store.save_commitment({"title": "Approve pilot"})
         self.edit(text, 1, commitment_ids=[1])
-        item, = guidance_tool.context(self.start("What is current?"))["items"]
+        item, = guidance_tool.context(self.start("What are my goals?", "planning"))["items"]
         self.assertEqual(item["saved_on"], "1970-01-01")
         self.assertEqual(item["revision"], 2)
         self.store.complete(self.task, "Checked.")
         self.edit("For this week, prioritize the workshop.", 2)
-        item, = guidance_tool.context(self.start("Check again."))["items"]
+        item, = guidance_tool.context(self.start("Review my goals.", "planning"))["items"]
         self.assertNotEqual(item["saved_on"], "1970-01-01")
 
     def test_only_personal_saves_can_stage_horizons_and_links_survive_edits(self):
@@ -163,55 +171,66 @@ class GoalStorageTests(unittest.TestCase):
                 self.stage(text, horizon=horizon)
         with self.assertRaises(ValueError):
             self.stage(text, scope="assignment", horizon="short")
-        with self.assertRaises(ValueError):
-            self.stage("Launch it.", horizon="short")
         self.assertEqual(self.stage(text, horizon="short")["horizon"], "short")
         self.assertEqual(self.active(), [])
-        self.store.complete(self.task, "Saved.")
+        self.save()
         goal, = self.active()
         self.assertEqual((goal["source_turn_id"], goal["horizon"], goal["links"]), (self.turn, "short", []))
         self.store.save_commitment({"title": "Approve pilot"})
         self.edit(text, 1, commitment_ids=[1])
-        edited = "Launch two pilots."
-        self.start(edited)
+        edited = "Change my pilot goal to launch two pilots."
+        self.start(edited, "goal:1:2")
         self.stage(edited, 2)
-        self.store.complete(self.task, "Changed.")
+        self.save()
         self.assertEqual(self.active()[0]["commitment_ids"], [1])
         self.assertEqual(self.active()[0]["horizon"], "short")
         retirement = "Retire the pilot goal."
-        self.start(retirement)
+        self.start(retirement, "goal:1:3")
         with self.assertRaises(ValueError):
             self.stage(retirement, 3, action="retire", horizon="short")
         self.stage(retirement, 3, action="retire")
-        self.store.complete(self.task, "Retired.")
+        self.save()
         self.assertEqual(self.active(), [])
         self.assertEqual(self.store.guidance_history(1)[-1]["commitment_ids"], [1])
 
     def test_legacy_upgrade_keeps_shape_and_metadata_only_edits_invalidate_stale_turns(self):
-        text = "Ship a pilot."
+        text = "My short-term goal is to ship a pilot."
         self.edit(text)
         baseline = self.store.list_guidance()
-        self.start("A pending instruction.")
-        self.stage("A pending instruction.")
+        self.start("Prefer brief answers.")
+        self.stage("Prefer brief answers.")
         with self.store._connection() as db:
             db.execute("DROP TABLE goal_links")
             db.execute("DROP TABLE goal_revisions")
-            db.execute("ALTER TABLE staged_guidance DROP COLUMN horizon")
+            # Pre-goal databases can contain a pending legacy write without a horizon.
+            db.execute("CREATE TABLE IF NOT EXISTS staged_guidance(turn_id INTEGER NOT NULL,excerpt TEXT)")
+            db.execute("INSERT INTO staged_guidance(turn_id,excerpt) VALUES(?,?)", (self.turn, "Prefer brevity."))
         self.store.initialize()
         self.assertEqual(self.store.guidance_history(1), baseline)
         self.assertEqual(self.store.list_guidance(), baseline)
+        self.assertEqual(self.store.get_task(self.task)["guidance_proposals"], [])
         with self.store._connection() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM staged_guidance").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM guidance_proposals").fetchone()[0], 0)
         with self.assertRaises(InactiveTurn):
             self.store.complete(self.task, "Stale.", turn_id=self.turn)
-        snapshot = self.start(text)
+        snapshot = self.start("Change preference #1 to " + text)
         self.stage(text, 1, horizon="short")
         self.edit(text, 1, horizon="long")
         with self.assertRaises(RevisionConflict):
-            self.store.complete(self.task, "Saved.", guidance_snapshot=snapshot)
+            self.store.complete(self.task, "Review the change.", guidance_snapshot=snapshot)
         self.assertEqual(self.active()[0]["horizon"], "long")
         self.store.stop_turn(self.task, self.turn)
         self.start(text)
-        self.stage(text, 2, horizon="medium")
-        self.store.complete(self.task, "Changed.")
+        with self.assertRaises(ValueError):
+            self.stage(text, 2, horizon="medium")
+        self.store.stop_turn(self.task, self.turn)
+        self.start("Update goal #1. Ship a pilot.", "goal:1:2")
+        self.stage("Ship a pilot.", 2, horizon="medium")
+        self.store.complete(self.task, "Ready for review.")
+        self.assertEqual(self.active()[0]["horizon"], "long")
+        updated = "My medium-term goal is to ship a pilot."
+        self.start("Update goal #1 to " + updated, "goal:1:2")
+        self.stage(updated, 2, horizon="medium")
+        self.save()
         self.assertEqual(self.active()[0]["horizon"], "medium")

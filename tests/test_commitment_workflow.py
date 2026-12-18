@@ -1,5 +1,7 @@
 """Exercise a single commitments list across independent assignments and an app restart."""
 
+from copy import deepcopy
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -108,7 +110,7 @@ class CommitmentWorkflowTests(unittest.TestCase):
     def submit(self, client, request, filename):
         return self.completed(client, client.post(
             "/tasks", files=[("files", (filename, (EXAMPLE / filename).read_bytes(), "text/plain"))],
-            data={"request": request}, follow_redirects=False,
+            data={"request": request, "personal_context": "maintain"}, follow_redirects=False,
         ))
 
     def items(self):
@@ -124,6 +126,64 @@ class CommitmentWorkflowTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(f'id="L{line}"', page.text)
         self.assertIn((EXAMPLE / filename).read_text().splitlines()[line - 1], page.text)
+
+    def test_only_granted_reads_reach_the_model_and_only_formal_reviews_advance_the_cursor(self):
+        store = Store(self.data)
+        store.initialize()
+        title = "Reconcile the quarterly invoice"
+        store.save_commitment({"title": title})
+        store.edit_guidance(item_id=None, expected_revision=None, text="Confirm a trial after approval.",
+                            scope="personal", horizon="medium", commitment_ids=[1])
+        store.edit_guidance(item_id=None, expected_revision=None, text="Review transportation alternatives.",
+                            scope="personal", horizon="long")
+
+        class Reader:
+            def respond(self, history, tools, instructions, *, max_tool_calls):
+                self.input = deepcopy(history)
+                self.tools = {tool.get("name", tool["type"]) for tool in tools}
+                outputs = tool_outputs(history)
+                if "list" not in outputs:
+                    self.first_tools = self.tools
+                    reads = [call("list", "read_commitments", offset=0)]
+                    for name in current_input(history)["uploaded_files"]:
+                        reads.append(call("source", "read_file", file_id=name, start_line=1, line_count=1))
+                    return complete(*reads)
+                if "change" not in outputs and "window" not in outputs["list"]:
+                    return complete(stage("change", "", 0, title="Changed", source_excerpt="changed"))
+                return complete(answer("Compared the evidence."))
+
+        model = Reader()
+        with TestClient(create_app(data_dir=self.data, model=model)) as client:
+            choices = ("default", "goal:1:1", "planning", "none", "without_goals", "commitments", "plan_all")
+            cases = [(choice, False) for choice in choices] + [("default", True), ("goal:1:1", True)]
+            for selection, document in cases:
+                with self.subTest(selection=selection, document=document):
+                    allowed = selection in {"commitments", "plan_all"}
+                    question = "What changed in this proposal?" if document else "What changed since yesterday?"
+                    data = {"request": question, "personal_context": selection}
+                    files = {"files": ("bid.txt", b"Demonstration optional.")} if document else None
+                    path = self.completed(client, client.post("/tasks", data=data, files=files, follow_redirects=False))
+                    receipts = tool_outputs(client.get(path + "/history").json()["steps"])
+                    if document:
+                        self.assertEqual(receipts["source"]["lines"][0]["text"], "Demonstration optional.")
+                    self.assertEqual("read_commitments" in model.first_tools, allowed)
+                    self.assertNotIn("stage_commitment", model.first_tools)
+                    self.assertEqual(title in json.dumps(model.input), allowed)
+                    self.assertEqual("items" in receipts["list"], allowed)
+                    self.assertIn("error", receipts["change"])
+                    if selection == "plan_all":
+                        self.assertEqual([g["coverage"] for g in receipts["list"]["goals"]], ["open", "unlinked"])
+                    else:
+                        self.assertNotIn("goals", receipts["list"])
+                    if selection in {"goal:1:1", "planning", "commitments", "plan_all"}:
+                        self.assertNotIn("web_search", model.first_tools)
+                        self.assertNotIn("web_search", model.tools)
+            with store._connection() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM commitment_reviews").fetchone()[0], 0)
+            self.completed(client, client.post("/commitments/morning-brief", follow_redirects=False))
+            self.assertEqual(model.tools, {"read_commitments"})
+            self.assertEqual(store.commitments_snapshot()["reviewed_cursor"], 1)
+            self.assertEqual(len(store.commitments_snapshot()["items"]), 1)
 
     def test_intake_edit_duplicate_handoff_then_attention_after_restart(self):
         notes, update = "secure-ai-factory.txt", "storage-update.txt"

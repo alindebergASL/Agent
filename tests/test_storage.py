@@ -153,10 +153,11 @@ class StorageTests(unittest.TestCase):
         continued = self.store.continue_turn("old", 8)
         self.assertEqual(self.store.claim(), "old")
         self.assertEqual(self.store.get_run("old")["request"], "Add one row.")
-        self.assertEqual(self.store.get_run("old")["prior_messages"], [
-            {"role": "user", "content": "Make a report."},
-            {"role": "assistant", "content": "Saved."},
-        ])
+        # Older turns have no record of which private sources were used.
+        self.assertEqual(self.store.get_run("old")["prior_messages"], [])
+        self.assertEqual(self.store.get_run("old")["artifacts"], {})
+        original = self.store.run_history("old")["turns"][0]
+        self.assertEqual((original["request"], original["response"]), ("Make a report.", "Saved."))
         corrected = self.store.correct_turn("old", continued, "Add two rows.")
         with self.assertRaises(ValueError):
             self.store.stop_turn("old", continued)

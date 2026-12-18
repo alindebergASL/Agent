@@ -6,8 +6,10 @@ for (const form of document.querySelectorAll(".today-reply form")) {
   const text = form.querySelector("textarea");
   const send = form.querySelector('button[type="submit"]');
   const enabled = !send.disabled;
+  const scopeOnly = form.querySelector("[data-context-request]");
+  const quantity = form.elements.quantity;
   function updateSend() {
-    send.disabled = !enabled || (!files.files.length && !text.value.trim());
+    send.disabled = !enabled || (!scopeOnly && !files.files.length && !quantity?.value && !text.value.trim());
   }
   function showFiles() {
     names.replaceChildren();
@@ -21,11 +23,12 @@ for (const form of document.querySelectorAll(".today-reply form")) {
   }
   clear.addEventListener("click", () => {
     files.value = "";
-    showFiles();
+    files.dispatchEvent(new Event("change"));
     files.focus();
   });
   files.addEventListener("change", showFiles);
   text.addEventListener("input", updateSend);
+  quantity?.addEventListener("input", updateSend);
   window.addEventListener("pageshow", showFiles);
   showFiles();
 }
