@@ -91,7 +91,8 @@ class TodayFocusTests(unittest.TestCase):
         self.assertEqual(view["due_today"][0]["title"], "Agenda")
 
     def test_saved_brief_does_not_replace_the_earlier_deadline_or_its_source(self):
-        task = self.store.submit("Track the agenda.", {"meeting.txt": b"Forum\nAlex owes the agenda. Due today."})
+        task = self.store.submit("Track the agenda.", {"meeting.txt": b"Forum\nAlex owes the agenda. Due today."},
+                                 personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Agenda", "due_date": "2026-12-15"},

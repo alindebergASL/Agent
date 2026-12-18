@@ -1,3 +1,4 @@
+{% from "personal_context.html" import picker, quantity with context %}
 {% set subject = task.request|truncate(92, true, '…', 0) %}
 {% set question = task.response|truncate(180, true, '…', 0) %}
 {% set file_help_id = 'reply-help-' ~ task.id %}
@@ -21,8 +22,10 @@
         <ul class="reply-selection" aria-live="polite"></ul>
         <button class="reply-clear" type="button" hidden>Clear files</button>
         {% include "upload_help.html" %}
-        <label for="reply-text-{{ task.id }}">Your answer <span>(optional with files)</span></label>
+        {{ quantity(task) }}
+        <label for="reply-text-{{ task.id }}">Your answer <span>{{ '(optional)' if task.context_request or task.quantity_request else '(optional with files)' }}</span></label>
         <textarea id="reply-text-{{ task.id }}" name="request" rows="2" maxlength="8000"></textarea>
+        {{ picker(task, answering=true) }}
         <button type="submit"{% if not enabled %} disabled{% endif %}>Send answer</button>
         <noscript><button type="reset">Reset reply</button></noscript>
       </form>

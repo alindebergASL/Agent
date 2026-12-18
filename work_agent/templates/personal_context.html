@@ -1,0 +1,42 @@
+{% macro quantity(task) %}
+  {% if task.quantity_request %}
+    <label class="quantity">Quantity
+      <input name="quantity" type="number" min="0" step="any" inputmode="decimal" autocomplete="off">
+    </label>
+  {% endif %}
+{% endmacro %}
+
+{% macro picker(task=none, answering=false) %}
+  {% set previous = task.personal_context|default('default', true) if task else 'default' %}
+  {% if draft_context in ('without_goals', 'none') and (not task or form_error or control_error) %}
+    {% set previous = draft_context %}
+  {% endif %}
+  {% set asking = answering and task.context_request %}
+  {% set excluded = previous in ('none', 'without_goals') %}
+  {% set suspended = previous not in ('default', 'research') and not excluded %}
+  {% set choices = {
+      'default': 'Preferences only', 'without_goals': 'Keep goals off', 'none': 'No personal context',
+      'planning': 'Goals and reminders', 'commitments': 'Read commitments',
+      'plan_all': 'Goals, reminders and commitments', 'maintain': 'Manage commitments',
+      'research': 'Public research first'
+  } %}
+  <div class="context-picker">
+    {% if asking %}<p class="help">Choose what to share, or send with the current setting to continue.</p>{% endif %}
+    <label>Personal context
+      <select name="personal_context" autocomplete="off"{% if asking %} data-context-request{% endif %}>
+        {% for value, name in choices.items() %}
+          <option value="{{ value }}"{% if value == (previous if excluded else 'default') %} selected{% endif %}>{{ name }}{% if suspended and previous == value %} · Previous{% endif %}</option>
+        {% endfor %}
+        {% for goal in context_goals|default(goals) %}
+          {% set key = 'goal:' ~ goal.id ~ ':' ~ goal.revision %}
+          <option value="{{ key }}"{% if key == previous %} data-previous{% endif %}>{% if key == previous %}Previous · {% endif %}Goal #{{ goal.id }} · {{ goal.text }}</option>
+        {% endfor %}
+        {% if answering and suspended and not asking %}
+          {% set label = 'Goal #' ~ previous.split(':')[1] if previous.startswith('goal:') else choices[previous] %}
+          <option value="inherit" hidden disabled>Continue · {{ label }}</option>
+        {% endif %}
+      </select>
+    </label>
+    <div class="help" aria-live="polite">{% if suspended %}Previous access is paused for text replies.{% endif %}</div>
+  </div>
+{% endmacro %}

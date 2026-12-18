@@ -28,12 +28,17 @@ class Writer:
         self.after_stage = None
         self.offered = []
         self.proposal = {}
+        self.ask_context = False
 
     def respond(self, history, tools, instructions, *, max_tool_calls):
         prompt = current_input(history)
         self.inputs.append(prompt)
         self.offered.append(any(t.get('name') == 'propose_guidance' for t in tools))
         outputs = tool_outputs(history)
+        if self.ask_context:
+            self.ask_context = False
+            return complete(call("choice", "request_user_input", question="Include a saved objective?",
+                                 input_type="personal_context"))
         if prompt["uploaded_files"] and "read" not in outputs:
             return complete(call("read", "read_file", file_id=prompt["uploaded_files"][0],
                                  start_line=1, line_count=100))
@@ -93,18 +98,16 @@ class GoalAuthorizationTests(unittest.TestCase):
                 self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text=SECOND, horizon="short")
                 before = self.store.list_guidance()
                 files = {"files": ("bid.txt", b"Objective #1. Reduce delays.")} if "proposal" in text else None
-                result = self.submit(data={"request": text}, files=files)
+                # Exercise dangerous proposals even with permission to read the target.
+                selection = "default" if exclude else "goal:1:1"
+                result = self.submit(data={"request": text, "personal_context": selection}, files=files)
                 self.assertEqual(self.store.list_guidance(), before)
                 if exclude:
                     for marker in (FIRST, SECOND):
                         self.assertNotIn(marker, json.dumps([self.model.inputs, result["steps"]]))
-                if result["status"] == "waiting":
-                    self.assertFalse(self.model.inputs)
-                else:
-                    self.assertEqual(result["status"], "completed")
-                    offered = self.model.inputs[0].get("guidance", {}).get("items", [])
-                    key = "unsaved_proposal" if offered else "error"
-                    self.assertIn(key, tool_outputs(result["steps"])["write"])
+                self.assertEqual(result["status"], "completed")
+                key = "error" if exclude else "unsaved_proposal"
+                self.assertIn(key, tool_outputs(result["steps"])["write"])
 
     def test_file_numbering_and_explicit_personal_selection(self):
         files = {"files": ("brief.txt", b"Goal #1: Reduce delivery times.")}
@@ -113,19 +116,22 @@ class GoalAuthorizationTests(unittest.TestCase):
             ("Use goal #1.", "save", []),
             ("Retire goal #1.", "retire", []),
             ("Revise goal #1 to mention delays in the attached brief only.", "save", []),
+            ("Revise my goal #1 to mention delays in the attached brief only.", "save", []),
+            ("Use my goal #1 from the attached proposal.", "save", []),
+            ("Use my saved goal #1 to evaluate the attached brief.", "save", []),
             ("Use my saved goal #1 to evaluate the attached brief.", "save", [1]),
         ):
             with self.subTest(text=text), self.session(action):
                 before = self.store.guidance_history(1)
-                result = self.submit(data={"request": text}, files=files)
+                fields = {"request": text}
+                if expected:
+                    fields["personal_context"] = "goal:1:1"
+                result = self.submit(data=fields, files=files)
                 self.assertEqual(self.store.guidance_history(1), before)
                 self.assertEqual([i["id"] for step in result["steps"] if step["type"] == "guidance_context"
                                   for i in step["items"]], expected)
                 if not expected:
                     self.assertNotIn(FIRST, json.dumps([self.model.inputs, result["steps"]]))
-                    if result["status"] == "waiting":
-                        self.assertFalse(self.model.inputs)
-                        continue
                 self.assertEqual(result["status"], "completed")
                 for prompt in self.model.inputs:
                     items = prompt.get("guidance", {}).get("items", [])
@@ -135,13 +141,16 @@ class GoalAuthorizationTests(unittest.TestCase):
                 self.assertIn("unsaved_proposal" if expected else "error", outputs["write"])
 
     def test_direct_commands_publish_on_the_intended_revision(self):
-        for action, command in (
-            ("retire", "Retire goal #1."),
-            ("save", "Change goal #1 to defer the launch."),
-            ("save", "Change goal #1 to ship in April only if the budget is approved."),
+        for command, replacement in (
+            ("Retire goal #1.", None),
+            ("Change goal #1 to defer the launch.", "Defer the launch."),
+            ("Change goal #1 to ship in April only if the budget is approved.",
+             "Ship in April only if the budget is approved."),
         ):
+            action = "save" if replacement else "retire"
             with self.subTest(command=command), self.session(action):
-                result = self.submit(data={"request": command})
+                self.model.proposal = {"excerpt": replacement or command}
+                result = self.submit(data={"request": command, "personal_context": "goal:1:1"})
                 self.assertEqual(result["status"], "completed")
                 supplied, = self.model.inputs[0]["guidance"]["items"]
                 self.assertEqual((supplied["id"], supplied["revision"], supplied["text"]), (1, 1, FIRST))
@@ -152,14 +161,15 @@ class GoalAuthorizationTests(unittest.TestCase):
                 if action == "retire":
                     self.assertIn("Retire", page)
                 else:
-                    self.assertIn(command, page)
+                    self.assertIn(replacement, page)
                 calls = len(self.model.inputs)
                 save_proposal(self.client, self.url)
                 self.assertEqual(len(self.model.inputs), calls)
                 original, new = self.store.guidance_history(1)
                 self.assertEqual(original["text"], FIRST)
                 self.assertEqual((new["revision"], new["retired"]), (2, action == "retire"))
-                self.assertEqual(new["text"], FIRST if action == "retire" else command)
+                self.assertEqual(new["text"], replacement or FIRST)
+                self.assertEqual(new["excerpt"], command)
 
     def test_retry_rechecks_the_target_before_replaying_the_edit(self):
         for case in ("renamed", "competing", "replaced", "reworded", "numbered", "preference"):
@@ -175,11 +185,19 @@ class GoalAuthorizationTests(unittest.TestCase):
 
                 self.model.after_stage = change
                 command = "Retire goal #1." if case == "numbered" else "Retire my saved launch goal."
-                failed = self.submit(data={"request": command})
-                self.assertEqual(failed["status"], "failed")
-                self.assertIn("Guidance changed", failed["error"])
-                self.assertIn("unsaved_proposal", tool_outputs(failed["steps"])["write"])
-                turn = failed["turns"][0]
+                attempt = self.submit(data={"request": command, "personal_context": "goal:1:1"})
+                if case == "competing":
+                    # A second match cannot change a user-selected ID or block unrelated publication.
+                    self.assertEqual(attempt["status"], "completed")
+                    draft, = self.store.get_task(self.url.rsplit("/", 1)[1])["guidance_proposals"]
+                    self.assertEqual(draft["before"]["id"], 1)
+                    self.assertNotIn(SECOND, json.dumps(self.model.inputs))
+                    self.assertFalse(any(g["retired"] for g in self.store.list_guidance()))
+                    continue
+                self.assertEqual(attempt["status"], "failed")
+                self.assertIn("Guidance changed", attempt["error"])
+                self.assertIn("unsaved_proposal", tool_outputs(attempt["steps"])["write"])
+                turn = attempt["turns"][0]
                 with self.store._connection() as db:
                     pending = db.execute("SELECT 1 FROM guidance_proposals WHERE turn_id=?", (turn["id"],))
                     self.assertIsNone(pending.fetchone())
@@ -198,14 +216,6 @@ class GoalAuthorizationTests(unittest.TestCase):
                     self.assertEqual(retry["status"], "waiting")
                     self.assertFalse(self.model.inputs)
                     self.assertEqual(self.store.list_guidance(), before)
-                if case == "competing":
-                    # A number identifies the goal to discuss. It cannot authorize the old retirement.
-                    data = {"turn_id": retry["turns"][-1]["id"], "request": "2"}
-                    reply = self.submit(self.url + "/answer", data=data)
-                    self.assertEqual(reply["status"], "completed")
-                    self.assertEqual(self.model.inputs[0]["guidance"]["items"][0]["id"], 2)
-                    self.assertIn("unsaved_proposal", tool_outputs(reply["turns"][-1]["steps"])["write"])
-                    self.assertEqual(self.store.list_guidance(), before)
 
     def test_empty_descriptions_cannot_retire_a_sole_goal(self):
         for command in ("Retire the objective.", "Retire goal.", "Retire my goal.", "Retire my - goal."):
@@ -220,7 +230,7 @@ class GoalAuthorizationTests(unittest.TestCase):
             store.initialize()
             store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text=FIRST, horizon="long")
             replacement = "Expand only after the vote."
-            task = store.submit("Change goal #1 to " + replacement, {})
+            task = store.submit("Change goal #1 to " + replacement, {}, personal_context="goal:1:1")
             store.claim()
             run = store.get_run(task)
             turn = run["turn_id"]
@@ -234,7 +244,7 @@ class GoalAuthorizationTests(unittest.TestCase):
                 db.execute("UPDATE guidance_proposals SET payload=replace(payload,?,'Expand') WHERE turn_id=?",
                            (replacement, turn))
             with self.assertRaises(RevisionConflict):
-                store.complete(task, "Changed.", guidance_snapshot=run["guidance"])
+                store.complete(task, "Review the change.", guidance_snapshot=run["guidance"])
             self.assertEqual(len(store.guidance_history(1)), 1)
 
     def test_read_only_requests_cannot_be_saved_as_new_goals(self):
@@ -269,19 +279,23 @@ class GoalAuthorizationTests(unittest.TestCase):
                 self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text=SECOND, horizon="short")
                 before = self.store.list_guidance()
                 self.model.proposal = dict(item_id=target, expected_revision=1 if target else None, horizon=horizon)
+                self.model.ask_context = bool(reply)
                 result = self.submit(data={"request": request}, files=None if reply else file)
                 if reply:
                     self.assertEqual(result["status"], "waiting")
-                    self.assertFalse(self.model.inputs)
+                    self.assertEqual([i["id"] for i in self.model.inputs.pop()["guidance"]["items"]], [2])
+                    selected = "goal:3:1" if reply == "3" else "without_goals"
                     result = self.submit(self.url + "/answer", data={"turn_id": result["turns"][-1]["id"],
-                                                                     "request": reply})
+                                                                     "request": reply, "personal_context": selected})
                 self.assertEqual(result["status"], "completed")
                 self.assertEqual(self.store.list_guidance(), before)
-                self.assertTrue(all(self.model.offered))
                 expected = [2, 3] if reply == "3" else [2]
                 for prompt in self.model.inputs:
                     self.assertEqual([i["id"] for i in prompt["guidance"]["items"]], expected)
-                self.assertIn("unsaved_proposal", tool_outputs(result["turns"][-1]["steps"])["write"])
+                # Declining personal context is a scope decision, not a new request to propose changes.
+                self.assertEqual(self.model.offered[-1], reply != "Proceed without goals.")
+                result_key = "unsaved_proposal" if self.model.offered[-1] else "error"
+                self.assertIn(result_key, tool_outputs(result["turns"][-1]["steps"])["write"])
 
     def test_preference_changes_are_scoped_to_the_requested_operation(self):
         with self.session("save"):

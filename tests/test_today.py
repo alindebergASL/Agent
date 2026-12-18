@@ -258,7 +258,7 @@ class TodayTests(unittest.TestCase):
     def test_long_source_shows_actual_quote_and_manual_change_labels_earlier_evidence(self):
         quote = "Sam will send the memo."
         original = "Unrelated discussion. " * 25 + quote
-        task = self.store.submit("Track it.", {"notes.txt": original.encode()})
+        task = self.store.submit("Track it.", {"notes.txt": original.encode()}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Send memo", "due_date": "2026-12-09"},

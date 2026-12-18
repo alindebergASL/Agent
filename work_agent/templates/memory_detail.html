@@ -27,11 +27,11 @@
   {% elif item.scope == "responsibility" %}
   <p>Applies to schedule {{ item.schedule_id }}, including future runs of this responsibility.</p>
   {% elif item.horizon %}
-  <p>Available for personal planning and reviews. Say “Use my saved goal #{{ item.id }}” to include it in a specific request.</p>
+  <p>Available for personal planning and reviews. Select Goal #{{ item.id }} in Personal context to use it for an assignment.</p>
   {% elif item.reminder %}
   <p>Available for personal planning and reviews only.</p>
   {% else %}
-  <p>Available to Agent across assignments, recurring work and commitment reviews.</p>
+  <p>Available to Agent by default across assignments, recurring work and commitment reviews.</p>
   {% endif %}
   <form action="{{ url_for('edit_memory', item_id=item.id) }}" method="post">
     <input type="hidden" name="expected_revision" value="{{ item.revision }}">

@@ -269,7 +269,7 @@ class GuidanceStoreTests(unittest.TestCase):
                                (json.dumps(changed), self.turn))
                 self.store.stage(task, "summary.md", "Draft")
                 with self.assertRaises(RevisionConflict):
-                    self.store.complete(task, "Changed.")
+                    self.store.complete(task, "Review the change.")
                 self.assertIsNone(self.store.read_artifact(task, "summary.md"))
                 self.assertEqual(len(self.store.list_guidance()), 1)
                 self.assertEqual(len(self.store.guidance_history(1)), 1)

@@ -92,6 +92,8 @@ def snapshot(db, tasks, now):
         task["brief_number"] = briefs.get(task["id"])
         task["first_file"] = first_files.get(task["id"])
         turn = waiting_turns.get(task["id"])
+        if turn:
+            task.update(guidance.controls(db, turn["id"]))
         task["watching"] = bool(turn and turn["watch_id"] is not None)
         task["waiting_turn_id"] = turn["id"] if turn else None
     questions = [task for task in tasks if task["status"] == "waiting" and not task["watching"]]

@@ -85,8 +85,14 @@ def load(db, watch_id):
 def pin(store, db, watch_id, task_id):
     row = db.execute("""SELECT source_task,source_name,revision FROM watch_subjects
                         WHERE watch_id=? AND source_task IS NOT NULL""", (watch_id,)).fetchone()
-    if row:
+    if row and store._shareable_file(db, *row):
         store._pin_saved_work(db, task_id, *row)
+
+
+def available(store, db, subject):
+    if subject["kind"] == "note":
+        return not db.execute("SELECT 1 FROM private_notes WHERE note_id=?", (subject["note_id"],)).fetchone()
+    return store._shareable_file(db, subject["source_task_id"], subject["name"], subject["revision"])
 
 
 def observer(store, subject):
@@ -97,8 +103,8 @@ def observer(store, subject):
         if type(start_line) is not int or start_line < 1 or type(line_count) is not int or not 1 <= line_count <= 100:
             raise ValueError("Use a positive starting line and read 1 to 100 lines or claims.")
         if subject["kind"] == "note":
-            note = store.project_note_by_id(subject["note_id"])
-            if note is None:
+            note = store.read_project_note(subject["scope"], for_model=True)
+            if note.get("id") != subject["note_id"]:
                 raise ValueError("The watched project note is unavailable.")
             claims = note["claims"][start_line - 1:start_line - 1 + line_count]
             url = f"/notes/{note['id']}?revision={note['revision']}"
@@ -110,6 +116,9 @@ def observer(store, subject):
             latest = store.artifact_revision(task, name)
             if latest is None:
                 raise ValueError("The watched file is unavailable.")
+            with store._connection() as db:
+                if not store._shareable_file(db, task, name, latest["revision"]):
+                    raise ValueError("The current revision is unavailable to this watch.")
             page = _read_file({name: latest["content"].decode("utf-8")}, name, start_line, line_count)
             page.update(source_task_id=task, revision=latest["revision"],
                         source_url=f"/tasks/{task}/artifacts/{quote(name, safe='')}?revision={latest['revision']}")

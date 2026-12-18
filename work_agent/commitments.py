@@ -36,7 +36,6 @@ STATES = ("open", "waiting", "done")
 BRIEF_OPEN_LIMIT = 40
 BRIEF_DONE_LIMIT = 20
 BRIEF_CHANGE_LIMIT = 60
-MORNING_QUESTION = "What changed since yesterday?"
 
 
 class CommitmentConflict(ValueError):
@@ -215,7 +214,26 @@ def review_kind(db, task_id, turn_id):
 
 
 def publish(db, turn_id):
-    for row in db.execute("SELECT * FROM staged_commitments WHERE turn_id=? ORDER BY rowid", (turn_id,)):
+    from .guidance import GuidanceConflict, context
+    drafts = db.execute("SELECT * FROM staged_commitments WHERE turn_id=? ORDER BY rowid", (turn_id,)).fetchall()
+    task_id = db.execute("SELECT task_id FROM turns WHERE id=?", (turn_id,)).fetchone()[0]
+    reads = db.execute("""SELECT payload FROM run_steps WHERE task_id=? AND turn_id=?
+                          AND json_extract(payload,'$.type')='commitment_context'""", (task_id, turn_id)).fetchall()
+    if not drafts and not reads:
+        return
+    access = context(db, task_id, turn_id).get("commitments")
+    if drafts and access != "maintain":
+        raise CommitmentConflict("Choose commitment maintenance before updating the list.")
+    # Conversation reads the current list. Formal reviews deliberately cover a
+    # pinned window and leave later changes for the next review.
+    latest = db.execute("""SELECT COALESCE(MAX(sequence),0),
+        (SELECT COALESCE(MAX(completed_cursor),0) FROM commitment_reviews) FROM commitment_revisions""").fetchone()
+    for row in reads:
+        read = json.loads(row["payload"])
+        window = read["cursor"], read["reviewed_cursor"]
+        if read["access"] != access or (access != "review" and window != tuple(latest)):
+            raise GuidanceConflict("Commitments changed during this turn. Retry with the current list.")
+    for row in drafts:
         _write(db, row["item_id"] or None, row["expected_revision"], json.loads(row["fields"]),
                "agent", json.loads(row["source"]), row["source_key"])
 
@@ -271,7 +289,39 @@ def _prior_open_evidence(db, rows):
 
 
 class CommitmentStore:
-    def add_commitment_review_context(self, rows, *, morning_brief=False):
+    def check_commitment_access(self, task_id, turn_id, access, planning, *, page=None):
+        """Recheck before dispatch and record the exact page just before release."""
+        from .guidance import GuidanceConflict, check_release, context
+        with self._connection() as db:
+            db.execute("BEGIN" if page is None else "BEGIN IMMEDIATE")
+            self._running_turn(db, task_id, turn_id)
+            frame = context(db, task_id, turn_id)
+            if (access not in ("read", "maintain", "review") or frame.get("commitments") != access
+                    or (planning and not frame.get("planning"))):
+                raise ValueError("Commitment access is unavailable for this turn.")
+            if page is None:
+                return
+            # Never supplement an earlier planning request or formal review
+            # with goal links from a newer revision than the one released.
+            if planning or access == "review":
+                releases = db.execute("""SELECT payload FROM run_steps WHERE task_id=? AND turn_id=?
+                    AND json_extract(payload,'$.type')='guidance_context'
+                    AND json_extract(payload,'$.release')='full'""", (task_id, turn_id)).fetchall()
+                if planning and not releases:
+                    raise ValueError("The planning context has not been released.")
+                for row in releases:
+                    check_release(frame, json.loads(row[0]))
+                if "goals" in page:
+                    active = [(i["id"], i["revision"]) for i in frame["items"] if i.get("horizon")]
+                    if active != [(i["id"], i["revision"]) for i in page["goals"]]:
+                        raise GuidanceConflict("Goals changed during planning. Review the current selection.")
+            receipt = {"type": "commitment_context", "access": access, "planning": planning,
+                       "cursor": page["cursor"], "reviewed_cursor": page["reviewed_cursor"],
+                       **{key: [[row["id"], row["revision"]] for row in page[key]] for key in ("items", "changes")}}
+            db.execute("INSERT INTO run_steps(task_id,turn_id,payload) VALUES(?,?,?)",
+                       (task_id, turn_id, json.dumps(receipt)))
+
+    def add_commitment_review_context(self, rows, *, morning_brief=False, expand_sources=True):
         """Enrich the model's current page from the cited immutable sources."""
         with self._connection() as db:
             _add_revision_context(db, rows)
@@ -279,7 +329,9 @@ class CommitmentStore:
             by_source = {}
             for row in [*rows, *supporting]:
                 row["source_context"] = row["evidence_text"]
-                if row["source_task_id"]:
+                # Reading commitments does not grant access to the surrounding
+                # conversation or upload, whose original scope can be unknown.
+                if expand_sources and row["source_task_id"]:
                     # Upload filenames are unique per task. A typed request belongs to one turn.
                     source = (row["source_task_id"], row["source_file"],
                               None if row["source_file"] else row["source_turn_id"])
@@ -305,8 +357,8 @@ class CommitmentStore:
                         for entry in entries:
                             entry["source_context"] = _context_window(request[0], entry["evidence_text"])
 
-    def commitments_snapshot(self):
-        return self._commitments_snapshot(limit=None)
+    def commitments_snapshot(self, *, planning=False):
+        return self._commitments_snapshot(limit=None, planning=planning)
 
     def commitment_review_snapshot(self, limit):
         if type(limit) is not int or limit < 1:
@@ -318,7 +370,7 @@ class CommitmentStore:
         since = datetime.combine(yesterday, time.min, tzinfo=time_zone)
         return self._commitments_snapshot(limit=None, first_brief_since=since)
 
-    def _commitments_snapshot(self, limit, *, first_brief_since=None):
+    def _commitments_snapshot(self, limit, *, first_brief_since=None, planning=False):
         # A review reads a single consistent snapshot, including its previous
         # watermark. Consume the oldest contiguous changes, even if newer edits
         # warrant a higher priority in the separate current-items list.
@@ -381,6 +433,7 @@ class CommitmentStore:
                     "previous_brief_task_id": baseline["task_id"] if previous_kind == "morning" else None,
                     "previous_attention_task_id": baseline["task_id"] if previous_kind == "attention" else None,
                 }
+            if morning or limit is not None or planning:
                 from .guidance import active_goals
                 goals = active_goals(db)
                 if goals:
@@ -411,8 +464,9 @@ class CommitmentStore:
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._running_turn(db, task_id, turn_id)
-            if review_kind(db, task_id, turn_id):
-                raise ValueError("A commitments review is read-only.")
+            from .guidance import context
+            if context(db, task_id, turn_id).get("commitments") != "maintain":
+                raise ValueError("Commitments are read-only unless maintenance is selected.")
             current = _check_revision(db, item_id, expected_revision)
             title = current["title"] if current else values["title"]
             source, key = _source(self, db, task_id, turn_id, source_file, source_line, source_excerpt, title)
@@ -426,19 +480,19 @@ class CommitmentStore:
                        (turn_id, item_id or 0, expected_revision, key, json.dumps(values), json.dumps(source)))
             return {"staged": True, "title": title, "id": item_id}
 
-    def start_commitment_review(self, kind="attention", *, request=None):
+    def start_commitment_review(self, kind="attention"):
         if kind not in ("attention", "morning"):
             raise ValueError("Unknown commitment review kind.")
-        if request is None:
-            request = (
-                "What needs attention first today, even if unchanged? Lead with that and who owns it. "
-                "Then summarize what changed and who I'm waiting on."
-            ) if kind == "morning" else (
-                "What needs my attention today? Explain the top priority and who owns it. Suggest a next step "
-                "for me, identify what I am waiting on and summarize changes since my last review.")
+        request = (
+            "What needs attention first today, even if unchanged? Lead with that and who owns it. "
+            "Then summarize what changed and who I'm waiting on."
+        ) if kind == "morning" else (
+            "What needs my attention today? Explain the top priority and who owns it. Suggest a next step "
+            "for me, identify what I am waiting on and summarize changes since my last review.")
         task_id = uuid.uuid4().hex
         with self._connection() as db:
-            turn = self._insert_task(db, task_id, request)
+            # Review answers can quote commitments even when there are no goals.
+            turn = self._insert_task(db, task_id, request, personal_context="plan_all")
             db.execute("INSERT INTO commitment_reviews(task_id,initial_turn,kind) VALUES(?,?,?)", (task_id, turn, kind))
         return task_id
 

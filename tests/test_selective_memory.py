@@ -27,6 +27,10 @@ class Reader:
         self.calls.append(json.dumps([history, tools, instructions]))
         request = current_input(history)
         results = tool_outputs(history)
+        if getattr(self, "ask", False):
+            self.ask = False
+            return complete(call("scope", "request_user_input", input_type="personal_context",
+                                 question="Which saved goal would help with this review?"))
         if request["uploaded_files"] and not results:
             return complete(call("read", "read_file", file_id=request["uploaded_files"][0],
                                  start_line=1, line_count=100))
@@ -50,8 +54,8 @@ class SelectiveMemory(unittest.TestCase):
         proposal, = self.s.get_task(task)["guidance_proposals"]
         return self.s.resolve_guidance_proposal(task, proposal["id"], proposal["token"], "save")
 
-    def start(self, request=REVIEW):
-        task = self.s.submit(request, {})
+    def start(self, request=REVIEW, choice=None):
+        task = self.s.submit(request, {}, personal_context=choice)
         self.assertEqual(self.s.claim(), task)
         return task, self.s.get_run(task)
 
@@ -63,9 +67,10 @@ class SelectiveMemory(unittest.TestCase):
             time.sleep(.02)
         self.fail("Worker timed out")
 
-    def review(self, client, name, request=REVIEW, content=DOCUMENT):
+    def review(self, client, name, request=REVIEW, content=DOCUMENT, choice="default"):
         self.model.calls.clear()
-        response = client.post("/tasks", data={"request": request}, files={"files": (name, content)},
+        response = client.post("/tasks", data={"request": request, "personal_context": choice},
+                               files={"files": (name, content)},
                                follow_redirects=False)
         self.assertEqual(response.status_code, 303)
         path = response.headers["location"]
@@ -91,7 +96,8 @@ class SelectiveMemory(unittest.TestCase):
                         self.assertIn("compact headings", trace)
                         for marker in ("Cedar481", "Elm927"):
                             self.assertNotIn(marker, trace)
-            _, history = self.review(client, "North.txt", "Evaluate this against my North pilot objective.")
+            _, history = self.review(client, "North.txt", "Evaluate this against my North pilot objective.",
+                                     choice="goal:1:1")
             self.assertIn("Cedar481", self.model.calls[0])
             self.assertNotIn("Elm927", json.dumps(history))
             self.assertEqual(len(self.s.list_guidance()), 3)
@@ -126,7 +132,7 @@ class SelectiveMemory(unittest.TestCase):
     def test_selection_on_restart_and_new_work(self):
         self.add(GOAL, "long")
         self.add(OTHER, "short")
-        task, run = self.start("Use my saved pilot goal when reviewing this opportunity.")
+        task, run = self.start("Use my saved pilot goal when reviewing this opportunity.", "goal:1:1")
         self.s.initialize()
         self.s.continue_turn(task, run["turn_id"])
         self.s.claim()
@@ -137,13 +143,14 @@ class SelectiveMemory(unittest.TestCase):
         self.s.claim()
         run = self.s.get_run(task)
         self.assertFalse(run["guidance"]["items"])
-        self.assertIn(GOAL, run["prior_messages"][-1]["content"])
+        self.assertNotIn(GOAL, str(run["prior_messages"]))
+        self.assertIn(GOAL, self.s.run_history(task)["turns"][1]["response"])
 
     def test_direct_change(self):
         self.add(GOAL, "short")
         self.add(OTHER, "medium")
         request = "Change my North pilot goal to launch only after approval."
-        task, run = self.start(request)
+        task, run = self.start(request, "goal:1:1")
         self.s.stage_guidance(task, run["turn_id"], scope="personal", item_id=1, action="save",
                               expected_revision=1, excerpt=request)
         self.s.complete(task, "Proposed", guidance_snapshot=run["guidance"])
@@ -156,17 +163,19 @@ class SelectiveMemory(unittest.TestCase):
     def test_ambiguity_waits_for_explicit_selection(self):
         self.add(GOAL, "long")
         self.add("South pilot Willow765", "short")
+        self.model.ask = True
         with TestClient(create_app(self.root, self.model)) as client:
             path = client.post("/tasks", data={"request": "Use my saved pilot goal for this analysis."},
                                files={"files": ("North.txt", DOCUMENT)}, follow_redirects=False).headers["location"]
             history = self.wait(client, path)
             self.assertEqual(history["status"], "waiting")
             self.assertIn("Which saved goal", history["response"])
-            self.assertFalse(self.model.calls)
-            client.post(path + "/answer", data={"turn_id": history["turns"][0]["id"], "request": "goal #1"})
+            self.assertEqual(len(self.model.calls), 1)
+            self.assertNotIn("Cedar481", self.model.calls[0])
+            client.post(path + "/answer", data={"turn_id": history["turns"][0]["id"], "personal_context": "goal:1:1"})
             self.assertEqual(self.wait(client, path)["status"], "completed")
-            self.assertIn("Cedar481", self.model.calls[0])
-            self.assertNotIn("Willow765", self.model.calls[0])
+            self.assertIn("Cedar481", self.model.calls[1])
+            self.assertNotIn("Willow765", str(self.model.calls))
 
     def test_legacy_reminder_explicit_correction_and_planning(self):
         self.add("Use metric units.")
@@ -185,7 +194,7 @@ class SelectiveMemory(unittest.TestCase):
             self.assertIn("metric units", self.model.calls[0])
         for question in ("What deserves my attention today?", "Please help me plan my week.",
                          "What should I tackle first tomorrow?", "Today's goals"):
-            task, run = self.start(question)
+            task, run = self.start(question, "planning")
             self.assertFalse(run["commitment_review"])
             self.assertEqual([i["id"] for i in run["guidance"]["items"]], [1, 2, 3])
             self.s.complete(task, "Done.", guidance_snapshot=run["guidance"])
@@ -205,7 +214,7 @@ class SelectiveMemory(unittest.TestCase):
                                      retire=change == "retire")
             self.s.complete(task, "Published", guidance_snapshot=run["guidance"])
         self.add(GOAL, "short")
-        task, run = self.start("Apply my pilot goal to this quote.")
+        task, run = self.start("Apply my pilot goal to this quote.", "goal:2:1")
         self.s.edit_guidance(item_id=2, expected_revision=1, text="Defer the pilot.")
         with self.assertRaises(RevisionConflict):
             self.s.complete(task, "Stale", guidance_snapshot=run["guidance"])
@@ -240,9 +249,9 @@ class SelectiveMemory(unittest.TestCase):
         from work_agent.guidance import FILE_ANSWER
 
         self.add(GOAL, "long")
-        task, run = self.start("Use my saved pilot goal.")
+        task, run = self.start("Use my saved pilot goal.", "goal:1:1")
         self.s.wait_for_input(task, "Which file?", turn_id=run["turn_id"])
-        turn = self.s.answer(task, run["turn_id"], FILE_ANSWER, {"plan.txt": DOCUMENT})
+        turn = self.s.answer(task, run["turn_id"], "", {"plan.txt": DOCUMENT}, file_only=True)
         self.s.claim()
         self.s.expect_files(task, ["plan.md"], turn_id=turn)
         for attempt in range(2):
@@ -301,7 +310,7 @@ class SelectiveMemory(unittest.TestCase):
     def test_stop_retirement_and_explicit_read_do_not_authorize_a_write(self):
         self.add(GOAL, "long")
         request = "Use goal #1 to assess this."
-        task, run = self.start(request)
+        task, run = self.start(request, "goal:1:1")
         self.assertEqual(run["guidance"]["selected_goal"], 1)
         self.s.stage_guidance(task, run["turn_id"], item_id=1, expected_revision=1,
                               excerpt=request, action="retire", scope="personal")
@@ -313,9 +322,12 @@ class SelectiveMemory(unittest.TestCase):
         self.assertFalse(self.s.get_run(task)["guidance"]["items"])
         self.s.complete(task, "Checked.")
         self.s.edit_guidance(item_id=1, expected_revision=1, text="", retire=True)
-        _, run = self.start("Use goal #1.")
+        later, run = self.start("Use goal #1.")
         self.assertFalse(run["guidance"]["items"])
-        self.assertIn("question", run["guidance"])
+        self.assertNotIn("question", run["guidance"])
+        self.s.complete(later, "No goal supplied.")
+        with self.assertRaises(ValueError):
+            self.start("Use this goal", "goal:1:1")
 
     def test_assignment_exception_and_unrelated_edit(self):
         request = "For this assignment only, start with freight."
@@ -359,7 +371,8 @@ class SelectiveMemory(unittest.TestCase):
                 return complete(answer("Done."))
 
         with TestClient(create_app(self.root, Writer())) as client:
-            path = client.post("/tasks", data={"request": request}, follow_redirects=False).headers["location"]
+            path = client.post("/tasks", data={"request": request, "personal_context": "maintain"},
+                               follow_redirects=False).headers["location"]
             history = self.wait(client, path)
             self.assertEqual(history["status"], "failed")
             self.assertIn("Guidance changed", history["error"])

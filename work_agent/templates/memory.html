@@ -6,7 +6,7 @@
 <section class="panel">
   <h1>Memory</h1>
   <p>Review suggested changes on the assignment. They stay unsaved until you select Save. For a weekly brief, say “Lead with risks for this edition only” or “Lead with risks in every future edition.”</p>
-  <p class="help">Preferences and priorities apply across assignments and weekly work. Goals and planning reminders are available for personal planning and commitment reviews. To include one goal in other work, say “Use my saved goal #3” with its number below. Open an entry to edit or retire it. Leave out secrets. Keep project details in <a href="{{ url_for('project_notes') }}">Project notes</a>.</p>
+  <p class="help">Preferences apply across assignments and weekly work by default. Goals and planning reminders are available for personal planning and commitment reviews. Use Personal context to choose a saved goal by number before sending. Open an entry to edit or retire it. Leave out secrets. Keep project details in <a href="{{ url_for('project_notes') }}">Project notes</a>.</p>
   <details id="add-goal" class="memory-add"{% if error or not items or request.query_params.get("goal") %} open{% endif %}>
     <summary>Add personal guidance or a goal</summary>
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}

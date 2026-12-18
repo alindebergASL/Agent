@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "deliveries.html" import file_status with context %}
 {% from "memory_fields.html" import revision with context %}
+{% from "personal_context.html" import picker, quantity with context %}
 {% block title %}Assignment · Work Agent{% endblock %}
 {% block head %}
   <script src="{{ url_for('static', path='reading.js') }}" defer></script>
@@ -127,12 +128,14 @@
   <h2>{% if task.evidence_wait %}Supply the answer yourself{% elif waiting %}Answer the question{% else %}Continue assignment{% endif %}</h2>
   {% if not follow_up_enabled %}<p class="notice">Configure a model to continue this assignment.</p>{% endif %}
   <form action="{{ url_for('answer' if waiting else 'follow_up', task_id=task.id) }}" method="post" enctype="multipart/form-data">
-    {% if waiting %}<input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">{% endif %}
-    <label for="follow-up">{{ "Your answer (optional with files)" if waiting else "Follow-up request" }}</label>
+    <input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">
+    {% if waiting %}{{ quantity(task) }}{% endif %}
+    <label for="follow-up">{{ "Your answer (optional)" if task.context_request or task.quantity_request else "Your answer (optional with files)" if waiting else "Follow-up request" }}</label>
     <textarea id="follow-up" name="request" rows="{{ 2 if waiting else 5 }}" maxlength="8000"{% if not waiting %} required{% endif %}>{{ draft }}</textarea>
     <label for="files">Additional supporting files</label>
     {% include "upload_help.html" %}
     <input id="files" name="files" type="file" multiple aria-describedby="file-help">
+    {{ picker(task, answering=waiting) }}
     <button type="submit"{% if not follow_up_enabled %} disabled{% endif %}>{{ "Send answer" if waiting else "Send follow-up" }}</button>
   </form>
 </section>
@@ -152,6 +155,7 @@
     <input type="hidden" name="turn_id" value="{{ displayed_turn.id }}">
     <label for="correction">Correction</label>
     <textarea id="correction" name="request" rows="4" maxlength="8000" required>{{ correction_draft }}</textarea>
+    {{ picker(task) }}
     <button type="submit"{% if not follow_up_enabled or task.status != "running" %} disabled{% endif %}>Send correction</button>
   </form>
   {% endif %}

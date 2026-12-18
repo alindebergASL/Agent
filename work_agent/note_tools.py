@@ -106,14 +106,14 @@ def dispatch(call, history, store, stage_note):
             raise ValueError("Call the project note tool directly with its JSON fields.")
         name = call["name"]
         if name == "search_project_notes" and args.keys() == {"query"}:
-            return {"notes": store.search_project_notes(args["query"])}
+            return {"notes": store.search_project_notes(args["query"], for_model=True)}
         if name == "read_project_note" and args.keys() == {"scope"}:
-            return store.read_project_note(args["scope"])
+            return store.read_project_note(args["scope"], for_model=True)
         if name == "read_project_note_revision" and args.keys() == {"scope", "revision"}:
             revision = args["revision"]
             if type(revision) is not int or not 1 <= revision < 2**63:
                 raise ValueError("Specify an existing revision number.")
-            note = store.read_project_note(args["scope"], revision)
+            note = store.read_project_note(args["scope"], revision, for_model=True)
             if not note["revision"]:
                 raise ValueError("That note revision does not exist.")
             return note

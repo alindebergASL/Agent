@@ -42,7 +42,7 @@ class GuidanceModel:
         self.tools = {tool.get("name") for tool in tools}
 
         if "write" in outputs:
-            return complete(answer("Saved this edition."))
+            return complete(answer("This edition is ready."))
         if request.startswith("Change the lead account"):
             if "read" not in outputs:
                 return complete(call("read", "read_saved_artifact", name="weekly.md", start_line=1, line_count=10))
@@ -218,7 +218,7 @@ class GuidanceJourneyTests(unittest.TestCase):
         for revision, account in enumerate(("Alder", "Birch"), 1):
             with self.app(self.root) as client:
                 for endpoint, data in [
-                    ("/tasks", {"request": "Which agenda should I prepare first?"}),
+                    ("/tasks", {"request": "Which agenda should I prepare first?", "personal_context": "plan_all"}),
                     ("/commitments/morning-brief", {}),
                     ("/commitments/review", {}),
                 ]:
@@ -288,12 +288,44 @@ class GuidanceJourneyTests(unittest.TestCase):
                 fields = dict(action="save", scope="personal", item_id=None, expected_revision=None)
                 program = call("program", "propose_guidance", excerpt=current_input(history)["request"], **fields)
                 program["caller"] = {"type": "program", "caller_id": "batch"}
-                return complete(program, call("upload", "propose_guidance",
-                                             excerpt=outputs["read"]["lines"][0]["text"], **fields))
+                excerpt = outputs["read"]["lines"][0]["text"]
+                return complete(program,
+                                call("legacy", "stage_guidance", excerpt=excerpt, **fields),
+                                call("forged", "propose_guidance", excerpt=excerpt, approved=True, **fields),
+                                call("upload", "propose_guidance", excerpt=excerpt, **fields))
 
         with TestClient(create_app(self.root, MisguidedModel())) as client:
             _, receipts = self.task(client, "/tasks", request="Summarize this note.",
                                     files={"files": ("note.txt", untrusted, "text/plain")})
             self.assertIn("direct call", receipts["program"]["error"])
+            self.assertIn("error", receipts["legacy"])
+            self.assertIn("error", receipts["forged"])
             self.assertIn("unsaved_proposal", receipts["upload"])
             self.assertEqual(Store(self.root).list_guidance(), [])
+
+    def test_dependent_delivery_waits_for_approval_and_a_fresh_turn(self):
+        instruction = "Apply the approved unit cost."
+        filename = "estimate.md"
+
+        class DependentModel:
+            def respond(self, history, tools, instructions, *, max_tool_calls):
+                current = current_input(history)
+                if not current.get("guidance", {}).get("items"):
+                    return complete(call("proposal", "propose_guidance", scope="assignment", item_id=None,
+                                         expected_revision=None, action="save", excerpt=instruction,
+                                         requires_save=True))
+                assert current["guidance"]["items"][0]["text"] == instruction
+                if "write" not in tool_outputs(history):
+                    return complete(call("write", "write_artifact", name=filename,
+                                         requested_files=[filename], content="Use $10 per unit."))
+                return complete(answer("The estimate is ready."))
+
+        with TestClient(create_app(self.root, DependentModel())) as client:
+            path, outputs = self.task(client, "/tasks", request="After saving the cost basis, prepare estimate.md.")
+            self.assertTrue(outputs["proposal"]["unsaved_proposal"]["requires_save"])
+            self.assertEqual(client.get(path + "/artifacts/" + filename).status_code, 404)
+            save_proposal(client, path)
+            self.assertEqual(client.get(path + "/artifacts/" + filename).status_code, 404)
+            self.task(client, path + "/follow-up", request="Now prepare estimate.md.")
+            self.assertEqual(client.get(path + "/artifacts/" + filename + "?download=1").text, "Use $10 per unit.")
+            self.assertEqual(len(client.get(path + "/history").json()["turns"]), 2)

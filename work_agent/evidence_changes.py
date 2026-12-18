@@ -74,7 +74,7 @@ class EvidenceChangeStore:
         return {"staged_evidence_change": True, "relationship": relationship, "scope": scope.strip(),
                 "new_source": new, "earlier_source": earlier, "reason": reason.strip()}
 
-    def changes_for_note_claims(self, claims):
+    def changes_for_note_claims(self, claims, *, for_model=False):
         citations = []
         for claim_number, claim in enumerate(claims, 1):
             for source in claim["sources"]:
@@ -108,14 +108,15 @@ class EvidenceChangeStore:
                           c.earlier_doc||'#L'||c.earlier_line AS earlier_source,c.relationship,c.scope,c.reason,
                           '/tasks/'||t.task_id AS assignment_url
                    FROM ranked r JOIN evidence_changes c ON r.id=c.id JOIN turns t ON t.id=c.turn_id
+                   WHERE (?=0 OR NOT EXISTS (SELECT 1 FROM private_turns p WHERE p.id=c.turn_id))
                    ORDER BY r.position,r.claim LIMIT ?""",
-                (json.dumps(citations), PAGE_SIZE + 1),
+                (json.dumps(citations), for_model, PAGE_SIZE + 1),
             ).fetchall()
         if not rows:
             return {}
         return {"changes": [dict(row) for row in rows[:PAGE_SIZE]], "truncated": len(rows) > PAGE_SIZE}
 
-    def evidence_changes(self, source_task_id, name, revision, offset=0, *, start_line=1, end_line=None):
+    def evidence_changes(self, source_task_id, name, revision, offset=0, *, start_line=1, end_line=None, for_model=False):
         if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
             raise ValueError("Use a nonnegative offset.")
         kind = "uploads" if revision is None else "artifacts"
@@ -134,9 +135,10 @@ class EvidenceChangeStore:
                    FROM evidence_changes c JOIN turns t ON t.id=c.turn_id
                    WHERE c.published=1 AND ((c.new_doc IN (SELECT doc FROM bases) AND c.new_line BETWEEN ? AND ?)
                       OR (c.earlier_doc IN (SELECT doc FROM bases) AND c.earlier_line BETWEEN ? AND ?))
+                     AND (?=0 OR NOT EXISTS (SELECT 1 FROM private_turns p WHERE p.id=c.turn_id))
                    ORDER BY c.id DESC LIMIT ? OFFSET ?""",
                 (source, source, source_task_id, name, revision, last_line, start_line,
-                 start_line, last_line, start_line, last_line, PAGE_SIZE + 1, offset),
+                 start_line, last_line, start_line, last_line, for_model, PAGE_SIZE + 1, offset),
             ).fetchall()
         return {"changes": [dict(row) for row in rows[:PAGE_SIZE]],
                 "next_offset": offset + PAGE_SIZE if len(rows) > PAGE_SIZE else None}
@@ -171,7 +173,7 @@ class AssignmentEvidenceChanges:
 
     def annotate(self, tool, result):
         if tool == "read_project_note" and result.get("claims"):
-            changes = self.store.changes_for_note_claims(result["claims"])
+            changes = self.store.changes_for_note_claims(result["claims"], for_model=True)
             return {**result, "evidence_changes": changes} if changes else result
         if tool == "read_line_range" and result.get("text"):
             lines = [{"number": result["number"], "text": result["text"]}]
@@ -193,7 +195,7 @@ class AssignmentEvidenceChanges:
                         break
         page = self.store.evidence_changes(
             result.get("source_task_id", self.task_id), result["file_id"], result.get("revision"),
-            start_line=lines[0]["number"], end_line=lines[-1]["number"],
+            start_line=lines[0]["number"], end_line=lines[-1]["number"], for_model=True,
         )
         if page["changes"]:
             return {**result, "evidence_changes": page}

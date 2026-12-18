@@ -85,7 +85,8 @@ class TodayDetailTests(unittest.TestCase):
                 self.assertIn('action="http://testserver/commitments/1?from=today"', page)
 
     def test_marked_done_keeps_original_promise_and_history_without_naming_an_editor(self):
-        task = self.store.submit("Track this.", {"notes.txt": b"Notes\nAlex will approve the pilot."})
+        task = self.store.submit("Track this.", {"notes.txt": b"Notes\nAlex will approve the pilot."},
+                                 personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Approve the pilot", "owner": "Alex"},
@@ -149,7 +150,7 @@ class TodayDetailTests(unittest.TestCase):
     def test_manual_and_source_linked_status_follow_the_status_revision_in_both_readers(self):
         self.store.save_commitment({"status": "done"}, item_id=1, expected_revision=1)
         message = "Morgan sent the notes."
-        task = self.store.submit(message, {})
+        task = self.store.submit(message, {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Send notes", "status": "done"}, source_excerpt=message)

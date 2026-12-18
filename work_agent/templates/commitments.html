@@ -25,7 +25,7 @@
     {% endif %}
   </p>
   {% if not enabled %}<p class="help">Configure a model to run a review.</p>{% endif %}
-  {% if not items %}<p>Your list is empty. Add a commitment below or ask Agent to track one in an assignment.</p>{% endif %}
+  {% if not items %}<p>Your list is empty. Add a commitment below or choose Manage commitments under Personal context when assigning work.</p>{% endif %}
   {% for state in ('open', 'waiting', 'done') %}
   {% set group = items|selectattr('status', 'equalto', state)|list %}
   {% if group %}

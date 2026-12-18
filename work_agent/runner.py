@@ -34,8 +34,9 @@ class InvalidToolArguments(ValueError):
 class NeedsUserInput(Exception):
     """This turn is waiting for the user's answer before work can proceed."""
 
-    def __init__(self, question: str):
+    def __init__(self, question: str, input_type="text"):
         super().__init__(question)
+        self.input_type = input_type
         self.question = question
 
 
@@ -302,6 +303,8 @@ TOOLS = [
         "Pause this assignment for information only the user can provide. Call directly "
         "and separately from other functions. Work resumes after the user answers.",
         {
+            "input_type": {"type": "string", "enum": ["text", "quantity", "personal_context"],
+                           "description": "Use quantity for a numeric answer or personal_context for a scope choice."},
             "question": {
                 "type": "string",
                 "description": f"One specific question, up to {MAX_QUESTION_LENGTH} characters.",
@@ -778,11 +781,13 @@ def _dispatch(
     try:
         if name == "declare_deliverables" and declare_files and arguments.keys() == {"names"}:
             return declare_files(arguments["names"])
-        if name == "request_user_input" and arguments.keys() == {"question"}:
+        if name == "request_user_input" and arguments.keys() - {"input_type"} == {"question"}:
+            if arguments.get("input_type", "text") not in ("text", "quantity", "personal_context"):
+                raise ValueError("Choose a supported reply type.")
             question = arguments["question"]
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= MAX_QUESTION_LENGTH:
                 raise ValueError(f"Ask a nonempty question of up to {MAX_QUESTION_LENGTH} characters.")
-            return {"question": question.strip()}
+            return {**arguments, "question": question.strip()}
         if name == "read_file" and arguments.keys() == {"file_id", "start_line", "line_count"}:
             result = _read_file(uploads, **arguments)
             filename = result["file_id"]
@@ -911,7 +916,7 @@ def run_assignment(
 ) -> str:
     if guidance and guidance.get("question"):
         record({"type": "goal_clarification"})
-        raise NeedsUserInput(guidance["question"])
+        raise NeedsUserInput(guidance["question"], "personal_context")
     saved_artifacts = saved_artifacts or {}
     pdf_layouts = pdf_layouts or {}
     def revision_reference(item):
@@ -980,9 +985,9 @@ def run_assignment(
             tools.append(SEARCH_WATCH_FINDINGS)
         if observe_watch_subject:
             tools.append(OBSERVE_SUBJECT)
-    if project_note_store is not None and stage_project_note is not None:
-        tools.extend(NOTE_TOOLS)
-    if project_note_store is not None and (stage_project_note is not None or evidence_answer):
+    if project_note_store is not None:
+        if stage_project_note is not None or not evidence_answer:
+            tools.extend(t for t in NOTE_TOOLS if stage_project_note is not None or t["name"] != "stage_project_note")
         tools.append(READ_CITED)
     if saved_artifacts:
         tools.append({**READ_SAVED_ARTIFACT, "allowed_callers": ["direct", "programmatic"]})
@@ -999,11 +1004,19 @@ def run_assignment(
         available_offsets.add(first_method_page["next_method_offset"])
         tools.append(LIST_MORE_METHODS)
     if commitments:
-        tools.extend((READ_COMMITMENTS, STAGE_COMMITMENT))
+        tools.append(READ_COMMITMENTS)
+        if commitments.maintenance:
+            tools.append(STAGE_COMMITMENT)
     if stage_method is not None:
         tools.append(STAGE_RECOVERY_METHOD)
 
-    connected_tools = connected_catalog.tools if connected_catalog is not None else []
+    private = bool(guidance and guidance.get("private")) or commitments is not None
+    research_first = bool(guidance and guidance.get("research_first"))
+    if private:
+        tools.remove(WEB_SEARCH_TOOL)
+    public_tools = connected_catalog.tools if research_first and connected_catalog is not None else []
+    public_names = {t["name"] for t in public_tools}
+    connected_tools = connected_catalog.tools if connected_catalog is not None and not private else []
     if watch and watch.wait_source:
         connected_tools = [tool for tool in connected_tools if tool["name"] == watch.wait_source]
         tools.remove(WEB_SEARCH_TOOL)
@@ -1012,7 +1025,7 @@ def run_assignment(
     wait_sources = connected_names if not watch and not watch_finding else set()
     if wait_sources:
         tools.append(_evidence_wait_tool(wait_sources))
-    warnings = connected_catalog.warnings if connected_catalog is not None else []
+    warnings = connected_catalog.warnings if connected_catalog is not None and not private else []
     instructions = INSTRUCTIONS
     if can_declare_files:
         instructions += (
@@ -1107,7 +1120,25 @@ def run_assignment(
         if guidance and any(item.get("horizon") for item in guidance["items"]):
             instructions += commitment_tools.GOAL_REVIEW
     elif commitments:
-        instructions += commitment_tools.INSTRUCTIONS
+        instructions += (commitment_tools.INSTRUCTIONS if commitments.maintenance
+                         else commitment_tools.READ_ONLY_INSTRUCTIONS)
+        if commitments.planning:
+            instructions += commitment_tools.GOAL_REVIEW
+
+    if guidance and guidance.get("can_request"):
+        instructions += (
+            " Interpret planning and document questions in context. If personal information would materially "
+            "change the result and is missing, ask once with request_user_input, input_type personal_context. "
+            "Ask without assuming any entries exist. Never infer a selection from a number, document or quote. "
+            "Use the document alone when sufficient. A personal goal cannot establish a buyer requirement."
+        )
+        if guidance.get("choice") == "research":
+            instructions += (" Research public sources first using only public facts. Put key findings and source "
+                             "links in the question before asking to use personal context.")
+    elif guidance and not review:
+        instructions += " Finish using only the available context. Do not ask for personal access."
+    if private and not review:
+        instructions += " Public research and external tools are unavailable on this private turn."
 
     if guidance and (guidance["items"] or prior_messages):
         instructions += guidance_tool.RECALL
@@ -1246,14 +1277,22 @@ def run_assignment(
     current_request = {"request": request, "uploaded_files": list(uploads)}
     # Keep fresh requests unchanged when there is nothing to recall. On a
     # follow-up the empty set matters if an earlier instruction was retired.
-    if guidance and (guidance["items"] or guidance["schedule_id"] is not None or prior_messages):
+    if guidance:
         context = guidance_tool.context(guidance)
-        if commitments:
-            context["today"] = commitments.today
-        current_request["guidance"] = context
-        if context["items"]:
-            record({"type": "guidance_context", **context,
-                    **({"selected_goal": guidance["selected_goal"]} if "selected_goal" in guidance else {})})
+        if commitments or guidance.get("today") and ("choice" in guidance):
+            context["today"] = commitments.today if commitments else guidance["today"]
+        if guidance["items"] or guidance["schedule_id"] is not None or prior_messages:
+            current_request["guidance"] = context
+
+        def release(items, scope):
+            record({"type": "guidance_context", **context, "items": items, "release": scope,
+                    **{k: guidance[k] for k in ("choice", "selected_goal", "planning") if k in guidance}})
+
+        if research_first:
+            work = [i for i in context["items"] if i["scope"] != "personal"]
+            release(work, "work")
+        else:
+            release(context["items"], "full")
     if delivery_recovery:
         current_request["delivery_recovery"] = delivery_recovery
     elif answer_deliveries:
@@ -1291,6 +1330,15 @@ def run_assignment(
             "content": json.dumps(current_request),
         }
     ]
+    if research_first:
+        # A weekly job can require external evidence even when the user saved
+        # personal defaults. Start with the scheduled brief alone. Only the
+        # public findings cross into the private part of this same model loop.
+        private_history = history
+        history = [{"type": "message", "role": "user", "content": json.dumps({
+            "request": request, "guidance": {"items": work, "schedule_id": context["schedule_id"]},
+            "uploaded_files": [],
+        })}]
     deadline = time.monotonic() + 240
 
     def check_deadline():
@@ -1332,8 +1380,15 @@ def run_assignment(
         repair_evidence = {cid: name for cid, name in failed_calls.items() if failure_counts[name] >= 2}
         if repair_evidence:
             offered_tools = [*offered_tools, _repair_proposal_tool(repair_evidence)]
+        prompt = instructions
+        if research_first:
+            offered_tools = [WEB_SEARCH_TOOL, *public_tools]
+            prompt = ("Gather the external evidence needed for this scheduled assignment. Use only public "
+                      "facts for web queries. Return concise findings with source URLs for the next step, "
+                      "or state that no research is needed. Do not produce the final deliverable yet.")
         response = model.respond(
-            history, [READ_COMMITMENTS] if review else offered_tools, instructions + FINAL_RESPONSE_INSTRUCTIONS if finalizing else instructions,
+            history, [READ_COMMITMENTS] if review else offered_tools,
+            prompt + FINAL_RESPONSE_INSTRUCTIONS if finalizing else prompt,
             max_tool_calls=0 if finalizing else remaining_calls,
         )
         record({"type": "response", "response": response})
@@ -1379,6 +1434,12 @@ def run_assignment(
             answer = "\n".join(
                 part["text"] for part in final_content if part["type"] == "output_text"
             ).strip()
+            if answer and research_first:
+                release(context["items"], "full")
+                history = [*private_history, {"type": "message", "role": "assistant",
+                           "content": "Research notes for this assignment:\n" + answer}]
+                research_first = False
+                continue
             if answer and review and not commitments.complete_read:
                 if requested_verification or finalizing:
                     raise AssignmentError("The review did not read the commitment snapshot.")
@@ -1520,7 +1581,9 @@ def run_assignment(
                     return {"staged_watch_assessment": assessment["outcome"], "summary": assessment["summary"]}
                 except (ValueError, TypeError, KeyError) as exc:
                     return {"error": str(exc)}
-            if call.get("name") in NOTE_TOOL_NAMES and project_note_store is not None and stage_project_note is not None:
+            if call.get("name") in NOTE_TOOL_NAMES and project_note_store is not None:
+                if stage_project_note is None and (evidence_answer or call["name"] == "stage_project_note"):
+                    return {"error": "Shared note changes are unavailable in this context."}
                 return note_tools.dispatch(call, history[:delivered], project_note_store, stage_project_note)
             return _dispatch(
                 call, uploads, stage_artifact, saved_artifacts, read_saved_artifact, fully_read,
@@ -1545,7 +1608,7 @@ def run_assignment(
                 raise AssignmentError("The model returned a tool call without an ID.")
             check_deadline()
             name = call.get("name")
-            is_connected = name in connected_names
+            is_connected = name in (public_names if research_first else connected_names)
             tool_label = name if is_connected or name in TOOL_NAMES else "unknown"
             if is_connected and not mixed_question:
                 # Commit the read while the turn is active. Stop and corrections can
@@ -1555,7 +1618,7 @@ def run_assignment(
                 result = dispatch(call, connected_catalog.call)
             is_python = ((name == "run_python" and offer_python)
                          or (name == "run_saved_python" and bool(available_scripts)))
-            if is_python and not mixed_question:
+            if is_python and not mixed_question and not research_first:
                 result = workbench_tool.run_call(
                     call, uploads=uploads, saved=saved_artifacts,
                     prior=[references[ref] for ref in delivered_refs], read=read_workbench_input,
@@ -1572,10 +1635,15 @@ def run_assignment(
                     if "data" in result and "error" not in result:
                         source_ref = uuid.uuid4().hex
                         result = {**result, "evidence_url": f"../evidence/{source_ref}"}
+                elif research_first:
+                    result = {"error": "Only public research tools are available until you return your findings."}
                 elif is_python:
                     check_deadline()
                 else:
                     result = dispatch(call)
+                    if (name == "request_user_input" and result.get("input_type") == "personal_context"
+                            and not (guidance and guidance.get("can_request"))):
+                        result = {"error": "Continue without additional personal context."}
                     if change_tracker is not None:
                         result = change_tracker.annotate(name, result)
                     if name == "read_cited_evidence" and "data" in result:
@@ -1606,7 +1674,7 @@ def run_assignment(
             if name == "read_cited_evidence" and "data" in result:
                 answer_reads.add(result["source_url"])
             if tool_label == "request_user_input" and "question" in result:
-                raise NeedsUserInput(result["question"])
+                raise NeedsUserInput(result["question"], result.get("input_type", "text"))
             if watch:
                 if name == "stage_watch_assessment" and "staged_watch_assessment" in result:
                     return result["summary"]

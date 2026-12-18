@@ -132,6 +132,7 @@ def _matches(db, task, kind, expression, limit):
                    bm25(source_passages, 0, 0, 0, 0.25, 1) AS score
             FROM source_passages AS p JOIN passage_files AS f ON f.id=p.file_id
             WHERE source_passages MATCH ? AND f.task_id != ? AND f.dirty=0 AND (?='any' OR f.kind=?)
+              AND NOT EXISTS (SELECT 1 FROM private_turns x WHERE x.task_id=f.task_id)
         ), ranked AS (
             SELECT *, row_number() OVER (PARTITION BY file_id ORDER BY score, first_line) AS position FROM hits
         ), best AS MATERIALIZED (

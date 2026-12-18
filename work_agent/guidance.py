@@ -1,6 +1,5 @@
 """Direct user guidance, scoped to a person, a weekly responsibility, or one assignment."""
 
-from dataclasses import dataclass
 from hashlib import sha256
 import json
 import re
@@ -15,6 +14,15 @@ MAX_ACTIVE = 20
 HORIZONS = ("short", "medium", "long")
 MAX_LINKS = 8
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS turn_context (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id),
+    choice TEXT NOT NULL, input_kind TEXT NOT NULL,
+    question_kind TEXT, private INTEGER NOT NULL
+);
+CREATE VIEW IF NOT EXISTS private_turns AS
+    SELECT t.task_id, t.id FROM turns t LEFT JOIN turn_context c ON c.turn_id=t.id
+    WHERE c.private IS NOT 0;
+
 CREATE TABLE IF NOT EXISTS guidance_revisions (
     id INTEGER NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL,
     retired INTEGER NOT NULL CHECK(retired IN (0,1)),
@@ -127,32 +135,6 @@ def _text(value):
     return value.strip()
 
 
-# A complete personal question can opt into planning. A trailing subject
-# ("in this report") changes the question.
-_PLANNING = re.compile(
-    r"(?:what (?:should|can|do) i (?:focus on|prioritize|tackle|do|work on)"
-    r"|what (?:needs|deserves|requires) my attention"
-    r"|(?:what are|review|show me|list|prioritize) (?:my|today['’]s) (?:personal )?"
-    r"(?:goals|(?:top )?priorities|commitments)"
-    r"|(?:help me )?plan my (?:day|week)|(?:my )?(?:morning brief(?:ing)?|commitment review|personal priority planning)"
-    r"|today['’]s goals)"
-    r"(?: first| next)?(?:(?: for)? (?:today|tomorrow|this (?:morning|week)))?"
-)
-# Only a leading directive can request a change. Numbered objectives in
-# source material aren't Memory IDs. An "against my ..." comparison is read-only.
-_TARGET = re.compile(
-    r"(?P<owner>my (?:saved )?|(?:the )?saved |the )?"
-    r"(?:goal *#(?P<number>[0-9]+)|(?P<label>[\w -]*?)\b(?:goal|objective))\b"
-)
-_MENTION = re.compile(r"\b(?:goal|objective)s?\b")
-_EDITS = {"change": "save", "update": "save", "edit": "save", "revise": "save",
-          "retire": "retire", "remove": "retire"}
-_CLARIFY = ("Which saved goal should I use, if any? For document numbering or no personal goals, say "
-            "“Proceed without goals”. To use a saved goal, check Memory and reply with its number. "
-            "A number only selects a goal for reading. "
-            "To make a change, give the full command with the current goal number or edit it in Memory.")
-
-
 def goal_statement(text, horizon):
     """The same explicit declaration used on a Today goal card."""
     return re.fullmatch(
@@ -160,120 +142,81 @@ def goal_statement(text, horizon):
     )
 
 
-@dataclass(frozen=True)
-class Selection:
-    goal_id: int | None = None
-    planning: bool = False
-    clarify: bool = False
+def restricted(db, task_id, turn_id=None):
+    """An old or untraceable source is never eligible for automatic cross-task reuse."""
+    if turn_id is None:
+        return db.execute("SELECT 1 FROM private_turns WHERE task_id=? LIMIT 1", (task_id,)).fetchone() is not None
+    return not db.execute("""SELECT 1 FROM turns t JOIN turn_context c ON c.turn_id=t.id
+                           WHERE t.task_id=? AND t.id=? AND c.private=0""", (task_id, turn_id)).fetchone()
 
 
-def _select(request, goals, previous, pending, sources):
-    text = " ".join(request.casefold().split()).removeprefix("please ")
-    if _PLANNING.fullmatch(text.rstrip(" .?!")):
-        return Selection(planning=True)
-    if pending:
-        number = text.rstrip(" .").removeprefix("goal ").removeprefix("#")
-        if number.isdecimal() and len(number) <= 19:
-            return Selection(goal_id=int(number))
-
-    verb, _, target = text.partition(" ")
-    edit = _EDITS.get(verb)
-    if not edit and verb not in ("use", "apply", "consider"):
-        # A comparative request may supply a personal name but cannot grant edit rights.
-        subject, _, target = target.partition(" against ")
-        if subject.partition(" ")[0] != "this" or not target.startswith("my "):
-            target = ""
-    ref = _TARGET.match(target)
-    if not ref:
-        # A reply that revisits goal scope needs a positive choice to include
-        # goals again. Ordinary answers (including quantities) inherit only reads.
-        if previous.goal_id or previous.planning or previous.clarify:
-            if _MENTION.search(text):
-                return Selection()
-            return previous
-        return Selection()
-    subject = target.partition(" to ")[0] if edit == "save" else target
-    if text.count("#") > 1 or len(_MENTION.findall(subject)) > 1:
-        return Selection(clarify=True)
-
-    tail = target[ref.end():]
-    if edit == "retire" and tail not in ("", "."):
-        return Selection()
-    if ref["number"]:
-        # With a document in scope, a bare number has two possible
-        # namespaces. Establish ownership before exposing a Memory record.
-        if sources and ref["owner"] in (None, "the "):
-            return Selection(clarify=True)
-        number = ref["number"]
-        if len(number) > 19:
-            return Selection(clarify=True)
-        selected = int(number)
-    else:
-        if not ref["owner"]:
-            return Selection()
-        if ref["owner"] == "the " and not (verb == "retire" and ref[0].endswith(" goal")):
-            return Selection()
-        words = set(re.findall(r"\w+", ref["label"]))
-        if not words:
-            return Selection(clarify=True)
-        if not edit:
-            # A name after the goal is a constraint too. Only a reference to
-            # the current input can be omitted from the name match.
-            suffix = tail.strip(" .?!")
-            qualifier = suffix.removeprefix("for ").split()
-            if suffix.startswith("for ") and qualifier[:1] != ["this"]:
-                words.update(qualifier)
-            elif suffix and (len(qualifier) < 2 or qualifier[-2] != "this"):
-                return Selection(clarify=True)
-        matches = [i for i, g in goals.items() if words <= set(re.findall(r"\w+", g["text"].casefold()))]
-        if len(matches) != 1:
-            return Selection(clarify=True)
-        selected = matches[0]
-    return Selection(goal_id=selected)
+def controls(db, turn_id):
+    row = db.execute("SELECT choice,question_kind FROM turn_context WHERE turn_id=?", (turn_id,)).fetchone()
+    return {"personal_context": row["choice"] if row else "none",
+            "context_request": bool(row and row["question_kind"] == "personal_context"),
+            "quantity_request": bool(row and row["question_kind"] == "quantity")}
 
 
-def _selection(db, task_id, turn_id, goals):
-    """Replay trusted requests since the last change of purpose. A receipt
-    can veto a changed target, never grant permission to use or change it."""
-    turns = db.execute("""
-        SELECT COALESCE(w.request,t.request) AS request,t.kind,t.status,g.payload,
-               EXISTS(SELECT 1 FROM uploads WHERE task_id=t.task_id AND (turn_id IS NULL OR turn_id<=t.id))
-               OR EXISTS(SELECT 1 FROM prior_artifacts WHERE task_id=t.task_id)
-               OR EXISTS(SELECT 1 FROM artifact_revisions WHERE task_id=t.task_id AND turn_id<t.id) AS sources
-        FROM turns t LEFT JOIN evidence_waits e ON e.answer_turn_id=t.id
-        LEFT JOIN schedule_occurrences s ON s.task_id=t.task_id AND t.kind='initial'
-        LEFT JOIN weekly_schedules w ON w.id=s.schedule_id
-        LEFT JOIN run_steps g ON g.task_id=t.task_id AND g.turn_id=t.id AND t.id<?
-            AND json_extract(g.payload,'$.type') IN ('guidance_context','goal_clarification')
-        WHERE t.task_id=? AND t.id BETWEEN (
-            SELECT MAX(id) FROM turns WHERE task_id=? AND id<=? AND kind IN ('initial','follow-up','correction')
-        ) AND ? AND e.answer_turn_id IS NULL
-        ORDER BY t.id""", (turn_id, task_id, task_id, turn_id, turn_id))
-    selection = Selection()
-    pending = False
-    for turn in turns:
-        if turn["kind"] != "continuation":
-            selection = _select(turn["request"], goals, selection, pending, turn["sources"])
-        receipt = json.loads(turn["payload"]) if turn["payload"] else {}
-        pending = turn["status"] == "waiting" and receipt.get("type") == "goal_clarification"
-        if pending:
-            selection = Selection(clarify=True)
-        if selected := receipt.get("selected_goal"):
-            prior = next((i for i in receipt["items"] if i["id"] == selected), {})
-            if (selected != selection.goal_id or selected not in goals
-                    or prior.get("text") != goals[selected]["text"]):
-                selection = Selection(clarify=True)
-    return selection
+def same_access(db, turn_id, choice, frame):
+    if choice != frame.get("choice") or not frame.get("private") or frame.get("commitments"):
+        return False
+    receipts = db.execute("""SELECT payload FROM run_steps WHERE turn_id=?
+        AND json_extract(payload,'$.type')='guidance_context'""", (turn_id,)).fetchall()
+    supplied = {(i["id"], i["revision"]) for r in receipts for i in json.loads(r[0])["items"]}
+    return bool(receipts) and supplied == {(i["id"], i["revision"]) for i in frame["items"]}
+
+
+def _goal_key(choice):
+    parts = choice.split(":")
+    if (len(parts) != 3 or parts[0] != "goal" or
+            not all(s.isascii() and s.isdecimal() and len(s) <= 19 and 0 < int(s) < 2**63 for s in parts[1:])):
+        raise ValueError("Choose a current goal from Personal context.")
+    return int(parts[1]), int(parts[2])
+
+
+def choose(db, turn_id, choice, previous=None, *, input_kind="text"):
+    """Only the application's form and continuation paths write this selection."""
+    prior = controls(db, previous)["personal_context"] if previous else "default"
+    if choice == "inherit" or choice is None and input_kind in ("file", "quantity", "retry"):
+        if input_kind not in ("file", "quantity", "retry") or previous is None:
+            raise ValueError("Select personal context for a typed reply.")
+        choice = prior
+    elif choice is None:
+        choice = prior if prior in ("without_goals", "none") else "default"
+    elif not isinstance(choice, str):
+        raise ValueError("Choose one personal context setting.")
+    elif choice not in ("default", "without_goals", "none", "planning", "commitments",
+                        "plan_all", "maintain", "research"):
+        goal, revision = _goal_key(choice)
+        if not db.execute("""SELECT 1 FROM guidance_revisions g JOIN goal_revisions h USING(id,revision)
+                           WHERE """ + _LATEST + " AND g.id=? AND g.revision=? AND g.retired=0",
+                          (goal, revision)).fetchone():
+            raise ValueError("That goal has changed. Reload and review its current wording.")
+    # Never guess the meaning of a conversational reply from its text.
+    db.execute("INSERT INTO turn_context(turn_id,choice,input_kind,private) VALUES(?,?,?,?)",
+               (turn_id, choice, input_kind, choice not in ("default", "without_goals", "none", "research")))
+
+
+def _selected(db, choice, items):
+    goal, revision = _goal_key(choice)
+    # A new link can preserve a read selection. Never follow an ID through
+    # a rename, reclassification or retirement, even if later undone.
+    matching = next((i for i in items if i["id"] == goal and i.get("horizon")), None)
+    if matching and not db.execute("""SELECT 1 FROM guidance_revisions g LEFT JOIN goal_revisions h USING(id,revision)
+            WHERE g.id=? AND g.revision>=? AND (g.retired OR g.text!=? OR h.horizon IS NOT ?) LIMIT 1""",
+            (goal, revision, matching["text"], matching["horizon"])).fetchone():
+        return goal
 
 
 def context(db, task_id, turn_id):
     # Generated prompts can look exactly like instructions. Identify their origin
     # using durable turn metadata, both when offering the tool and at dispatch.
     turn = db.execute("""
-        SELECT origin.kind,origin.request,s.schedule_id,w.watch_id,e.answer_turn_id,a.turn_id AS reassessment,
+        SELECT origin.kind,origin_context.input_kind,s.schedule_id,w.watch_id,e.answer_turn_id,a.turn_id AS reassessment,
                origin.id=t.id OR (origin.status IN ('interrupted','failed') AND origin.request=t.request) AS direct
         FROM turns t JOIN turns origin ON origin.id=(
             SELECT MAX(id) FROM turns WHERE task_id=t.task_id AND id<=t.id AND kind!='continuation')
+        LEFT JOIN turn_context origin_context ON origin_context.turn_id=origin.id
         LEFT JOIN schedule_occurrences s ON s.task_id=t.task_id
         LEFT JOIN watch_checks w ON w.task_id=t.task_id
         LEFT JOIN evidence_waits e ON e.answer_turn_id=origin.id
@@ -283,26 +226,38 @@ def context(db, task_id, turn_id):
     schedule = turn["schedule_id"]
     if turn["watch_id"] or turn["reassessment"]:
         return {"items": [], "schedule_id": schedule, "can_stage": False}
-    # Continue can retry a human turn lost on restart. Recoveries and evidence
-    # answers stay automatic even if the user later presses Continue on them.
+    grant = db.execute("SELECT * FROM turn_context WHERE turn_id=?", (turn_id,)).fetchone()
+    choice = grant["choice"] if grant else "none"
     review = commitments.review_kind(db, task_id, turn_id)
-    can_stage = (bool(turn["direct"]) and turn["request"] != FILE_ANSWER and not turn["answer_turn_id"]
-                 and not (turn["kind"] == "initial" and schedule)
-                 and not review
-                 and not deliveries.is_recovery(db, turn_id))
+    recovery = deliveries.is_recovery(db, turn_id)
+    automatic = (turn["answer_turn_id"] or (turn["kind"] == "initial" and schedule) or review or recovery)
+    planning = bool(review or choice in ("planning", "plan_all"))
+    frame = {"schedule_id": schedule, "choice": choice, "planning": planning,
+             "can_stage": bool(grant and turn["input_kind"] == "text" and turn["direct"]
+                               and not automatic),
+             "can_request": not automatic and choice not in ("none", "without_goals")
+                            and bool(grant and turn["input_kind"] != "selection")}
+    if review:
+        frame["commitments"] = "review"
+    elif not automatic and choice in ("plan_all", "maintain", "commitments"):
+        frame["commitments"] = "maintain" if choice == "maintain" else "read"
     items = _items(db, _LATEST + """ AND retired=0 AND
         (scope='personal' OR task_id=? OR schedule_id=?)""", (task_id, schedule))
-    frame = {"schedule_id": schedule, "can_stage": can_stage}
-    if not review:
-        goals = {item["id"]: item for item in items if item.get("horizon")}
-        instructions = {i["id"]: i for i in items if not i.get("horizon") and not i.get("reminder")}
-        selection = _selection(db, task_id, turn_id, goals)
-        if not selection.planning:
-            if selection.clarify or (selection.goal_id is not None and selection.goal_id not in goals):
-                frame["question"] = _CLARIFY
-            elif selection.goal_id is not None:
-                frame["selected_goal"] = selection.goal_id
-            items = [item for item in items if item["id"] in instructions or item["id"] == selection.goal_id]
+    if choice.startswith("goal:") and not review:
+        selected = _selected(db, choice, items)
+        if selected is None:
+            return {**frame, "items": [], "can_stage": False,
+                    "question": "The selected goal changed. Choose a current goal or continue without one."}
+        frame["selected_goal"] = selected
+    if not planning:
+        items = [i for i in items if i["scope"] != "personal" or i["id"] == frame.get("selected_goal")
+                 or (choice not in ("none", "research") and not i.get("horizon") and not i.get("reminder"))]
+    frame["private"] = bool(review or planning or "commitments" in frame or grant and grant["private"] or
+                            any(i["scope"] == "personal" for i in items))
+    # Keep automatic research available without disclosing personal defaults
+    # alongside public tools. Only a fresh occurrence needs this handoff.
+    if schedule and turn["kind"] == "initial" and frame["private"] and not recovery:
+        frame["research_first"] = True
     # Linking a commitment next week must not renew "this week". Keep the
     # revision date for history and anchor relative words to the last text edit.
     for row in items:
@@ -314,7 +269,7 @@ def context(db, task_id, turn_id):
                 (row["id"], row["id"], row["revision"], row["text"])).fetchone()
             if written and written[0] != row["updated_at"]:
                 row["text_saved_at"] = written[0]
-    return {**frame, "items": items, "can_stage": can_stage and "question" not in frame}
+    return {**frame, "items": items}
 
 
 def _existing(db, item_id, expected_revision, retire):
@@ -488,12 +443,28 @@ def _checked(db, row, task_id):
     return draft
 
 
+def check_release(frame, receipt):
+    """A receipt describes a whole query, even if it returned no records."""
+    items = frame["items"]
+    if receipt.get("release") == "work":
+        items = [i for i in items if i["scope"] != "personal"]
+    expected = [(i["id"], i["revision"]) for i in items]
+    supplied = [(i["id"], i["revision"]) for i in receipt["items"]]
+    if (expected != supplied or frame.get("question")
+            or receipt.get("choice") != frame.get("choice")
+            or receipt.get("schedule_id") != frame.get("schedule_id")):
+        raise GuidanceConflict("Guidance changed while this turn was running. Review Memory and retry with current guidance.")
+
+
 def publish(db, task_id, turn_id, snapshot):
     rows = db.execute("SELECT * FROM guidance_proposals WHERE turn_id=? AND state='staged'", (turn_id,)).fetchall()
-    if snapshot is None and not rows:
-        return
     current = context(db, task_id, turn_id)
-    if snapshot is not None and current["items"] != snapshot["items"]:
+    for receipt in db.execute("""SELECT payload FROM run_steps WHERE task_id=? AND turn_id=?
+                    AND json_extract(payload,'$.type')='guidance_context'
+                    AND json_extract(payload,'$.release') IS NOT NULL""", (task_id, turn_id)):
+        check_release(current, json.loads(receipt[0]))
+    if snapshot is not None and any(current.get(k) != snapshot.get(k) for k in
+                                    ("items", "choice", "schedule_id", "commitments", "question")):
         raise GuidanceConflict("Guidance changed while this turn was running. Review Memory and retry with current guidance.")
     for row in rows:
         draft = _checked(db, row, task_id)
@@ -503,8 +474,12 @@ def publish(db, task_id, turn_id, snapshot):
 
 
 def _pending(db, task_id):
+    # Repairing a missing file is still the same work. A new user turn
+    # supersedes old proposals. Never enable Save during an active recovery.
     return db.execute("""SELECT p.* FROM guidance_proposals p JOIN turns t ON t.id=p.turn_id
-        WHERE t.id=(SELECT MAX(id) FROM turns WHERE task_id=?) AND t.status='completed'
+        WHERE t.id=(SELECT MAX(u.id) FROM turns u LEFT JOIN delivery_recoveries r ON r.turn_id=u.id
+                    WHERE u.task_id=? AND (r.turn_id IS NULL OR u.kind!='continuation'))
+          AND t.status='completed' AND (SELECT status FROM tasks WHERE id=t.task_id)='completed'
           AND p.state='pending' ORDER BY p.id""", (task_id,))
 
 

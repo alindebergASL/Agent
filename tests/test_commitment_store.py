@@ -11,9 +11,58 @@ class CommitmentStoreTests(unittest.TestCase):
         self.store.initialize()
 
     def running(self, request, files=None):
-        task = self.store.submit(request, files or {})
+        task = self.store.submit(request, files or {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         return task, self.store.get_run(task)["turn_id"]
+
+    def test_requested_files_continue_authorized_intake_but_typed_replies_suspend_access(self):
+        request = "Track the delivery promises in the supplier notes."
+        files = {"update.txt": b"Sam will send the invoice."}
+        for reply in ("", "Compare the prices only."):
+            with self.subTest(reply=reply):
+                task, turn = self.running(request)
+                self.store.wait_for_input(task, "Please attach the supplier notes.", turn_id=turn)
+                answer = self.store.answer(task, turn, reply, files, file_only=not reply)
+                self.assertEqual(self.store.claim(), task)
+                run = self.store.get_run(task)
+                if reply:
+                    self.assertNotIn("commitments", run["guidance"])
+                    with self.assertRaisesRegex(ValueError, "read-only"):
+                        self.store.stage_commitment(task, answer, {"title": "Unexpected intake"})
+                else:
+                    self.assertEqual(run["guidance"]["commitments"], "maintain")
+                    self.assertIn({"role": "user", "content": request}, run["prior_messages"])
+                    self.store.stage_commitment(task, answer, {"title": "Send the invoice"},
+                                                source_file="update.txt", source_line=1)
+                self.store.complete(task, "Done.")
+        saved, = self.store.commitments_snapshot()["items"]
+        self.assertEqual(saved["evidence_text"], "Sam will send the invoice.")
+
+    def test_same_selection_keeps_the_waiting_user_request_after_a_follow_up_or_correction(self):
+        request = "Update the existing delivery commitments."
+        for origin, answer in (("follow-up", "file"), ("correction", "quantity")):
+            with self.subTest(origin=origin):
+                task = self.store.submit("Summarize the purchase.", {})
+                self.store.claim()
+                if origin == "follow-up":
+                    self.store.complete(task, "Summary.")
+                    waiting = self.store.follow_up(task, request, personal_context="maintain")
+                else:
+                    turn = self.store.get_run(task)["turn_id"]
+                    waiting = self.store.correct_turn(task, turn, request, personal_context="maintain")
+                self.store.claim()
+                self.store.wait_for_input(task, "For the existing rush order, what is missing?", turn_id=waiting,
+                                          input_type="quantity" if answer == "quantity" else "text")
+                if answer == "file":
+                    self.store.answer(task, waiting, "", {"notes.txt": b"Five sets."}, file_only=True)
+                else:
+                    self.store.answer(task, waiting, "", quantity="5")
+                self.store.claim()
+                run = self.store.get_run(task)
+                self.store.complete(task, "Updated.")
+                self.assertEqual(run["guidance"]["commitments"], "maintain")
+                self.assertIn({"role": "user", "content": request}, run["prior_messages"])
+                self.assertNotIn("rush order", str(run["prior_messages"]))
 
     def test_replay_of_the_same_evidence_keeps_manual_edits_and_closed_items(self):
         text = b"Anna will send the slides. Sam will approve the agenda."

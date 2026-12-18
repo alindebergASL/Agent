@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS project_note_revisions (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY(note_id, revision)
 );
+CREATE VIEW IF NOT EXISTS private_notes AS
+    SELECT r.note_id FROM project_note_revisions r
+    WHERE EXISTS (SELECT 1 FROM private_turns p WHERE p.task_id=r.task_id);
 CREATE TABLE IF NOT EXISTS staged_project_notes (
     turn_id INTEGER NOT NULL REFERENCES turns(id), scope TEXT NOT NULL COLLATE NOCASE,
     expected_revision INTEGER NOT NULL, claims TEXT NOT NULL, reason TEXT NOT NULL,
@@ -86,9 +89,13 @@ def publish_notes(connection, task_id, turn_id):
 
 
 class ProjectNoteStore:
-    def read_project_note(self, scope, revision=None):
+    def read_project_note(self, scope, revision=None, *, for_model=False):
         with self._connection() as connection:
-            return note_revision(connection, clean_scope(scope), revision)
+            note = note_revision(connection, clean_scope(scope), revision)
+            if for_model and note["revision"] and connection.execute(
+                    "SELECT 1 FROM private_notes WHERE note_id=?", (note["id"],)).fetchone():
+                raise ValueError("That project note is unavailable.")
+            return note
 
     def project_note_by_id(self, note_id, revision=None):
         with self._connection() as connection:
@@ -97,7 +104,7 @@ class ProjectNoteStore:
                 note = note_revision(connection, row["scope"], revision)
                 return note if note["revision"] else None
 
-    def search_project_notes(self, query):
+    def search_project_notes(self, query, *, for_model=False):
         if not isinstance(query, str) or len(query) > 160:
             raise ValueError("Use a project or account name of up to 160 characters.")
         phrase = query.strip()
@@ -108,9 +115,10 @@ class ProjectNoteStore:
             query_sql = f"""SELECT n.id,n.scope,MAX(r.revision) AS revision,
                        instr(lower(n.scope),lower(?)) > 0 AS exact, {score} AS matched
                    FROM project_notes n JOIN project_note_revisions r ON r.note_id=n.id
+                   WHERE (?=0 OR NOT EXISTS (SELECT 1 FROM private_notes p WHERE p.note_id=n.id))
                    GROUP BY n.id HAVING exact OR matched > 0
                    ORDER BY exact DESC, matched DESC, n.scope LIMIT 100"""
-            rows = connection.execute(query_sql, [phrase, *terms])
+            rows = connection.execute(query_sql, [phrase, *terms, for_model])
             return [{key: row[key] for key in ("id", "scope", "revision")} for row in rows]
 
     def resolve_note_source(self, task_id, source):

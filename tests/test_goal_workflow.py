@@ -110,7 +110,7 @@ class GoalJourneyTests(unittest.TestCase):
             ):
                 self.assertEqual(client.post("/memory", data=dict(scope="personal", text=text, horizon="long")).status_code, 200)
                 self.assertIn(f">{label}</a>", client.get("/").text)
-                self.run_task(client, "/tasks", request="What should I focus on?")
+                self.run_task(client, "/tasks", request="What should I focus on?", personal_context="planning")
                 self.assertEqual(self.model.current["guidance"]["items"][-1]["text"], text)
             self.assertEqual(self.store.commitments_snapshot()["items"], [])
 
@@ -161,7 +161,13 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertIn(f'{first}">Last morning brief</a>', listing)
             self.assertIn(f'{review}">Last review</a>', listing)
             self.assertIn("last attention review", listing)
-            second, outputs = self.run_task(client, "/tasks", request="What changed since yesterday?")
+            for request in ("What changed since yesterday?", "What has changed since yesterday?"):
+                _, outputs = self.run_task(client, "/tasks", request=request)
+                self.assertEqual(self.model.current["request"], request)
+                self.assertNotIn("read_commitments", self.model.available)
+                self.assertFalse(self.model.current.get("guidance", {}).get("items"))
+                self.assertNotIn("read", outputs)
+            second, outputs = self.run_task(client, brief)
             page = outputs["read"]
             self.assertTrue(review.endswith(page["window"]["previous_attention_task_id"]))
             self.assertIsNone(page["window"]["previous_brief_task_id"])
@@ -171,7 +177,7 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertEqual(items[1]["due_date"], page["today"])
             self.assertEqual((items[3]["owner"], items[3]["status"]), ("Morgan", "waiting"))
             self.assertEqual(page["goals"][0]["coverage"], "all_done")
-            self.assertEqual(self.model.current["request"], "What changed since yesterday?")
+            self.assertIn("attention first", self.model.current["request"])
             self.assertIn("first sentence", self.model.instructions)
             self.assertIn("even if unchanged", self.model.instructions)
             self.assertEqual(page["goals"][0]["links"][0]["completion_basis"], status["completion_basis"])
@@ -209,7 +215,7 @@ class GoalJourneyTests(unittest.TestCase):
             self.assertNotIn("Use short paragraphs.", home)
             self.assertIn("No linked step", home)
             before = self.store.commitments_snapshot()["items"]
-            self.run_task(client, "/tasks", request="What should I focus on?")
+            self.run_task(client, "/tasks", request="What should I focus on?", personal_context="planning")
             personal = self.model.current["guidance"]["items"]
             self.assertEqual([item.get("horizon") for item in personal], ["short", "medium", "long", None])
             self.assertNotIn("commitment_ids", str(personal))
@@ -270,7 +276,7 @@ class GoalJourneyTests(unittest.TestCase):
         self.store.initialize()
         self.store.save_commitment({"title": "Approve the pilot", "status": "done"})
         confirmation = "Morgan sent the notes."
-        task = self.store.submit(confirmation, {})
+        task = self.store.submit(confirmation, {}, personal_context="maintain")
         self.assertEqual(self.store.claim(), task)
         turn = self.store.get_run(task)["turn_id"]
         self.store.stage_commitment(task, turn, {"title": "Send the notes", "status": "done"},

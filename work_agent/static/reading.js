@@ -104,3 +104,53 @@ if (assignment) {
   // History state may be restored just after pageshow.
   window.addEventListener("pageshow", () => setTimeout(restoreAssignmentCitation, 0));
 }
+
+// Show file and quantity continuity before submission. The server independently
+// verifies the waiting turn, reply type and selection before allowing reuse.
+for (const scope of document.querySelectorAll('select[name="personal_context"]')) {
+  const {request, files, quantity} = scope.form.elements;
+  const inherit = scope.querySelector('[value="inherit"]');
+  const previous = scope.querySelector("[data-previous]");
+  if (previous) scope.add(previous, scope.options[1]);
+  const help = scope.closest(".context-picker").querySelector("div.help");
+  const hint = help.textContent;
+  let chosen = false;
+  function update() {
+    if (inherit && !chosen) {
+      const reuse = !request.value.trim() && Boolean(files.files.length || quantity?.value);
+      inherit.hidden = inherit.disabled = !reuse;
+      scope.value = reuse ? "inherit" : "default";
+    }
+    const explanations = {
+      default: hint,
+      inherit: scope.selectedOptions[0].text + ". Adding a text reply pauses this access.",
+      without_goals: "Keep preferences and omit goals and reminders until you change this setting.",
+      none: "Exclude personal context until you change this setting. Public search is still available.",
+      maintain: "Agent can read and update commitments for this request.",
+      plan_all: "Include all goals, planning reminders and read access to commitments.",
+      research: "Start without personal context. Agent can ask for it after public research.",
+    };
+    help.textContent = scope.value.startsWith("goal:") ? scope.selectedOptions[0].text : explanations[scope.value] || "";
+  }
+  scope.addEventListener("change", () => {
+    if (scope.value === "inherit") return;
+    chosen = true;
+    if (inherit) inherit.hidden = inherit.disabled = true;
+    update();
+  });
+  if (inherit) {
+    request.addEventListener("input", update);
+    quantity?.addEventListener("input", update);
+    files.addEventListener("change", update);
+  }
+  window.addEventListener("pageshow", () => {
+    // A restored draft must not silently opt a new reply into private access.
+    chosen = false;
+    if (scope.value !== "none" && scope.value !== "without_goals") {
+      scope.value = scope.querySelector("[selected]").value;
+    } else {
+      chosen = true;
+    }
+    update();
+  });
+}
