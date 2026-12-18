@@ -72,6 +72,9 @@
       {% endfor %}
     </details>
     {% endif %}
+    {% for proposal in task.guidance_proposals if proposal.turn_id == turn.id %}
+      {% include "memory_proposal.html" %}
+    {% endfor %}
     {% for item in task.guidance_changes if item.source_turn_id == turn.id %}
     <div class="memory-change">
       <strong>{{ 'Retired from memory' if item.retired else 'Saved to memory' }}</strong> · {{ revision(item) }}

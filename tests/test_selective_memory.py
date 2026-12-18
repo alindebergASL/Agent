@@ -44,7 +44,11 @@ class SelectiveMemory(unittest.TestCase):
         self.model = Reader()
 
     def add(self, text, horizon=None):
-        return self.s.edit_guidance(item_id=None, expected_revision=None, text=text, horizon=horizon)
+        return self.s.edit_guidance(scope="personal", item_id=None, expected_revision=None, text=text, horizon=horizon)
+
+    def approve(self, task):
+        proposal, = self.s.get_task(task)["guidance_proposals"]
+        return self.s.resolve_guidance_proposal(task, proposal["id"], proposal["token"], "save")
 
     def start(self, request=REVIEW):
         task = self.s.submit(request, {})
@@ -142,7 +146,9 @@ class SelectiveMemory(unittest.TestCase):
         task, run = self.start(request)
         self.s.stage_guidance(task, run["turn_id"], scope="personal", item_id=1, action="save",
                               expected_revision=1, excerpt=request)
-        self.s.complete(task, "Saved", guidance_snapshot=run["guidance"])
+        self.s.complete(task, "Proposed", guidance_snapshot=run["guidance"])
+        self.assertEqual(len(self.s.guidance_history(1)), 1)
+        self.approve(task)
         self.assertEqual([(i["text"], i["revision"]) for i in self.s.list_guidance()],
                          [(request, 2), (OTHER, 1)])
         self.assertEqual(len(run["guidance"]["items"]), 1)
@@ -221,6 +227,7 @@ class SelectiveMemory(unittest.TestCase):
         self.s.stage_guidance(task, turn, action="save", item_id=None, expected_revision=None,
                               excerpt=correction, scope="responsibility")
         self.s.complete(task, "Done.")
+        self.approve(task)
         task = self.s.enqueue_due_schedule(now=now + timedelta(days=7))
         self.assertEqual(self.s.claim(), task)
         run = self.s.get_run(task)
@@ -285,18 +292,19 @@ class SelectiveMemory(unittest.TestCase):
         self.assertIn(quoted, json.dumps(self.s.relevant_project_memory(run["request"], [])))
         self.assertIn(quoted, json.dumps(self.s.search_saved_work(task, "rates")))
         self.assertFalse(run["guidance"]["items"])
-        with self.assertRaises(ValueError):
-            self.s.stage_guidance(task, run["turn_id"], item_id=None, expected_revision=None,
-                                  excerpt=quoted, action="save", scope="personal")
+        self.s.stage_guidance(task, run["turn_id"], item_id=None, expected_revision=None,
+                              excerpt=quoted, action="save", scope="personal")
+        self.s.complete(task, "Suggestion only.")
+        self.assertEqual(len(self.s.list_guidance()), 1)
+        self.assertTrue(self.s.get_task(task)["guidance_proposals"])
 
     def test_stop_retirement_and_explicit_read_do_not_authorize_a_write(self):
         self.add(GOAL, "long")
         request = "Use goal #1 to assess this."
         task, run = self.start(request)
         self.assertEqual(run["guidance"]["selected_goal"], 1)
-        with self.assertRaises(ValueError):
-            self.s.stage_guidance(task, run["turn_id"], item_id=1, expected_revision=1,
-                                  excerpt=request, action="retire", scope="personal")
+        self.s.stage_guidance(task, run["turn_id"], item_id=1, expected_revision=1,
+                              excerpt=request, action="retire", scope="personal")
         self.s.stop_turn(task, run["turn_id"])
         with self.assertRaises(ValueError):
             self.s.continue_turn(task, run["turn_id"])
@@ -314,7 +322,8 @@ class SelectiveMemory(unittest.TestCase):
         north, run = self.start(request)
         self.s.stage_guidance(north, run["turn_id"], scope="assignment", item_id=None,
                               expected_revision=None, action="save", excerpt=request)
-        self.s.complete(north, "Saved.")
+        self.s.complete(north, "Proposed.")
+        self.approve(north)
         south, run = self.start()
         self.s.edit_guidance(item_id=1, expected_revision=1, text="Use a table.")
         self.s.complete(south, "Published.", guidance_snapshot=run["guidance"])
@@ -338,7 +347,7 @@ class SelectiveMemory(unittest.TestCase):
                     return complete(call("list", "read_commitments", offset=0))
                 if "save" not in outputs:
                     return complete(
-                        call("save", "stage_guidance", scope="personal", action="save", item_id=None,
+                        call("save", "propose_guidance", scope="personal", action="save", item_id=None,
                              expected_revision=None, excerpt=preference),
                         call("add", "stage_commitment", title="Call Sam", status="open", source_line=0,
                              source_file="", source_excerpt="Add a task to call Sam.", item_id=None,
@@ -346,7 +355,7 @@ class SelectiveMemory(unittest.TestCase):
                         call("write", "write_artifact", name="plan.md", requested_files=["plan.md"], content="Plan"))
                 assert all("error" not in output for output in outputs.values()), outputs
                 if not store.list_guidance():
-                    store.edit_guidance(item_id=None, expected_revision=None, text="Use short headings.")
+                    store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Use short headings.")
                 return complete(answer("Done."))
 
         with TestClient(create_app(self.root, Writer())) as client:
@@ -360,6 +369,7 @@ class SelectiveMemory(unittest.TestCase):
             client.post(path + "/continue", data={"turn_id": history["turns"][0]["id"]})
             self.assertEqual(self.wait(client, path)["status"], "completed")
             self.assertEqual(len(store.goal_choices()), 1)
+            self.approve(history["id"])
             self.assertEqual([i["text"] for i in store.list_guidance()], ["Use short headings.", preference])
             self.assertEqual(store.artifact_revision(history["id"], "plan.md")["revision"], 1)
 
@@ -376,7 +386,7 @@ class SelectiveMemory(unittest.TestCase):
         class Attempt:
             def respond(self, history, *args, **kwargs):
                 if not tool_outputs(history):
-                    return complete(call("guess", "stage_guidance", action="retire", scope="personal",
+                    return complete(call("guess", "propose_guidance", action="retire", scope="personal",
                                          excerpt=REVIEW, item_id=1, expected_revision=1))
                 return complete(answer("No changes."))
 

@@ -1,10 +1,12 @@
 """Direct user guidance, scoped to a person, a weekly responsibility, or one assignment."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from hashlib import sha256
 import json
 import re
+import secrets
 
-from . import commitments, deliveries, delivery_requests
+from . import commitments, deliveries
 
 
 FILE_ANSWER = "I attached the requested source files."
@@ -27,11 +29,12 @@ CREATE TABLE IF NOT EXISTS guidance_revisions (
 CREATE INDEX IF NOT EXISTS guidance_source ON guidance_revisions(source_task_id);
 CREATE INDEX IF NOT EXISTS guidance_steps ON run_steps(task_id,id)
     WHERE json_extract(payload,'$.type')='guidance_context';
-CREATE TABLE IF NOT EXISTS staged_guidance (
-    turn_id INTEGER NOT NULL REFERENCES turns(id), item_id INTEGER, expected_revision INTEGER,
-    scope TEXT NOT NULL, excerpt TEXT NOT NULL, retire INTEGER NOT NULL, horizon TEXT,
-    UNIQUE(turn_id, item_id)
+CREATE TABLE IF NOT EXISTS guidance_proposals (
+    id INTEGER PRIMARY KEY, turn_id INTEGER NOT NULL REFERENCES turns(id),
+    state TEXT NOT NULL CHECK(state IN ('staged','pending','saved','dismissed')),
+    payload TEXT NOT NULL, token TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS guidance_proposal_turn ON guidance_proposals(turn_id,state);
 CREATE TABLE IF NOT EXISTS planning_reminders (
     id INTEGER NOT NULL, revision INTEGER NOT NULL,
     PRIMARY KEY(id,revision),
@@ -158,127 +161,13 @@ def goal_statement(text, horizon):
 
 
 @dataclass(frozen=True)
-class Change:
-    scope: str
-    excerpt: str
-    item_id: int | None = None
-    revision: int | None = None
-    action: str = "save"
-    horizon: str | None = None
-
-
-@dataclass(frozen=True)
 class Selection:
     goal_id: int | None = None
     planning: bool = False
     clarify: bool = False
-    changes: tuple[Change, ...] = ()
 
 
-def _horizon(text):
-    return next((h for h in HORIZONS if goal_statement(text, h)), None)
-
-
-def _edit(item, action, request, tail):
-    """Grant only a complete directive. The replacement can include a condition."""
-    if not item or not action:
-        return ()
-    command = Change(item["scope"], request, item["id"], item["revision"], action)
-    if action == "retire":
-        return (command,) if tail in ("", ".") else ()
-    if not tail.startswith(" to ") or any(c in request for c in "?!;,\n"):
-        return ()
-    if ". " in " ".join(request.split()):
-        return ()
-    # Take complete words from the original, preserving case and spacing.
-    start = len(request.split()) - len(tail[4:].split())
-    replacement = request.split(None, start)[-1]
-    if not replacement.strip(" ."):
-        return ()
-    command = replace(command, horizon=_horizon(replacement))
-    return command, replace(command, excerpt=replacement)
-
-
-def _instruction(sentence, items, weekly):
-    """Resolve an explicit scope before considering a personal default."""
-    text = sentence.casefold().removeprefix("please ").removesuffix(".")
-    verb, _, target = text.partition(" ")
-    if verb in _EDITS and target.startswith(("preference #", "instruction #")):
-        label, _, reference = target.partition("#")
-        number = reference.partition(" ")[0]
-        if not number.isdecimal() or len(number) > 19:
-            return ()
-        item = items.get(int(number))
-        if not item or (label == "preference " and item["scope"] != "personal"):
-            return ()
-        return _edit(item, _EDITS[verb], sentence, reference[len(number):])
-
-    # A scope can introduce the instruction or follow it. Require the whole
-    # duration at that boundary, not a keyword anywhere in the request.
-    prefix, sep, _ = text.partition(", ")
-    if sep:
-        scope = prefix.removeprefix("just ").removeprefix("for ").removeprefix("in ")
-    else:
-        scope = text.partition(" for ")[2] or text.partition(" in ")[2]
-    if scope.removesuffix(" only") in ("this assignment", "this edition"):
-        return (Change("assignment", sentence),)
-    if "every" in scope.split() and scope.endswith((" edition", " brief")):
-        return (Change("responsibility", sentence),) if weekly else ()
-
-    if text.startswith(("always ", "prefer ", "going forward, ")):
-        # Only a unique standing rule with the same condition and action can
-        # be replaced implicitly. Otherwise require an explicit entry number.
-        condition, _, action = text.rpartition(", ")
-        stem = condition + ", " + action.partition(" ")[0] + " "
-        matches = [i for i in items.values() if i["scope"] == "personal" and ", " in condition
-                   and i["text"].casefold().startswith(stem)]
-        if not matches:
-            return (Change("personal", sentence),)
-        scope, action = "personal", "save"
-    else:
-        if verb == "drop" and target.partition(" ")[2] == "exception":
-            scope = "assignment"
-        elif weekly and verb == "stop" and target.endswith(" in future editions"):
-            scope = "responsibility"
-        else:
-            return ()
-        action = "retire"
-        matches = [i for i in items.values() if i["scope"] == scope]
-    if len(matches) != 1:
-        return ()
-    item, = matches
-    return (Change(scope, sentence, item["id"], item["revision"], action),)
-
-
-def _instructions(request, items, weekly):
-    if any(c in request for c in "?!;\n") or delivery_requests.QUOTED.search(request):
-        return ()
-    if horizon := _horizon(request):
-        return (Change("personal", request, horizon=horizon),)
-    parts = request.split(". ")
-    batch = [_instruction(part + ("." if i < len(parts) - 1 else ""), items, weekly)
-             for i, part in enumerate(parts)]
-    if all(batch):
-        return tuple(change for group in batch for change in group)
-
-    # Allow a separate direction alongside an edition change. Keep the
-    # full retirement request as evidence. Never trim a personal edit.
-    if batch[0] and batch[0][0].scope != "personal":
-        change = batch[0][0]
-        return (replace(change, excerpt=request),) if change.action == "retire" else batch[0]
-    if not batch[-1]:
-        return ()
-    # An introductory edit must resolve to a single existing standing rule.
-    verb, _, target = parts[0].casefold().partition(" ")
-    if len(parts) == 2 and _EDITS.get(verb) == "save" and target.startswith("my ") and "#" not in target:
-        return tuple(c for c in batch[-1] if c.scope == "personal" and c.item_id and c.action == "save")
-    # Work with requested files may also declare an independent new preference.
-    if delivery_requests.explicit_outputs(request, ()):
-        return tuple(c for c in batch[-1] if c.item_id is None)
-    return ()
-
-
-def _select(request, goals, previous, pending, sources, instructions, weekly):
+def _select(request, goals, previous, pending, sources):
     text = " ".join(request.casefold().split()).removeprefix("please ")
     if _PLANNING.fullmatch(text.rstrip(" .?!")):
         return Selection(planning=True)
@@ -301,8 +190,8 @@ def _select(request, goals, previous, pending, sources, instructions, weekly):
         if previous.goal_id or previous.planning or previous.clarify:
             if _MENTION.search(text):
                 return Selection()
-            return replace(previous, changes=())
-        return Selection(changes=_instructions(request.strip(), instructions, weekly))
+            return previous
+        return Selection()
     subject = target.partition(" to ")[0] if edit == "save" else target
     if text.count("#") > 1 or len(_MENTION.findall(subject)) > 1:
         return Selection(clarify=True)
@@ -340,10 +229,10 @@ def _select(request, goals, previous, pending, sources, instructions, weekly):
         if len(matches) != 1:
             return Selection(clarify=True)
         selected = matches[0]
-    return Selection(goal_id=selected, changes=_edit(goals.get(selected), edit, request.strip(), tail))
+    return Selection(goal_id=selected)
 
 
-def _selection(db, task_id, turn_id, goals, instructions, weekly):
+def _selection(db, task_id, turn_id, goals):
     """Replay trusted requests since the last change of purpose. A receipt
     can veto a changed target, never grant permission to use or change it."""
     turns = db.execute("""
@@ -364,23 +253,15 @@ def _selection(db, task_id, turn_id, goals, instructions, weekly):
     pending = False
     for turn in turns:
         if turn["kind"] != "continuation":
-            selection = _select(turn["request"], goals, selection, pending, turn["sources"], instructions, weekly)
+            selection = _select(turn["request"], goals, selection, pending, turn["sources"])
         receipt = json.loads(turn["payload"]) if turn["payload"] else {}
         pending = turn["status"] == "waiting" and receipt.get("type") == "goal_clarification"
         if pending:
             selection = Selection(clarify=True)
-        if selection.changes and not selection.goal_id and turn["status"] in ("failed", "interrupted"):
-            # An empty starting set has no receipt. A retry must not turn a
-            # creation into an overwrite, or change an edit's target revision.
-            prior = {i["id"]: i for i in receipt.get("items", [])
-                     if not i.get("horizon") and not i.get("reminder")}
-            if _instructions(turn["request"].strip(), prior, weekly) != selection.changes:
-                selection = replace(selection, changes=())
         if selected := receipt.get("selected_goal"):
             prior = next((i for i in receipt["items"] if i["id"] == selected), {})
             if (selected != selection.goal_id or selected not in goals
-                    or prior.get("text") != goals[selected]["text"]
-                    or (selection.changes and prior.get("revision") != goals[selected]["revision"])):
+                    or prior.get("text") != goals[selected]["text"]):
                 selection = Selection(clarify=True)
     return selection
 
@@ -411,18 +292,16 @@ def context(db, task_id, turn_id):
                  and not deliveries.is_recovery(db, turn_id))
     items = _items(db, _LATEST + """ AND retired=0 AND
         (scope='personal' OR task_id=? OR schedule_id=?)""", (task_id, schedule))
-    frame = {"schedule_id": schedule, "can_stage": False}
+    frame = {"schedule_id": schedule, "can_stage": can_stage}
     if not review:
         goals = {item["id"]: item for item in items if item.get("horizon")}
         instructions = {i["id"]: i for i in items if not i.get("horizon") and not i.get("reminder")}
-        selection = _selection(db, task_id, turn_id, goals, instructions, schedule)
+        selection = _selection(db, task_id, turn_id, goals)
         if not selection.planning:
             if selection.clarify or (selection.goal_id is not None and selection.goal_id not in goals):
                 frame["question"] = _CLARIFY
             elif selection.goal_id is not None:
                 frame["selected_goal"] = selection.goal_id
-            if can_stage and selection.changes and "question" not in frame:
-                frame.update(can_stage=True, changes=selection.changes)
             items = [item for item in items if item["id"] in instructions or item["id"] == selection.goal_id]
     # Linking a commitment next week must not renew "this week". Keep the
     # revision date for history and anchor relative words to the last text edit.
@@ -435,7 +314,7 @@ def context(db, task_id, turn_id):
                 (row["id"], row["id"], row["revision"], row["text"])).fetchone()
             if written and written[0] != row["updated_at"]:
                 row["text_saved_at"] = written[0]
-    return {**frame, "items": items}
+    return {**frame, "items": items, "can_stage": can_stage and "question" not in frame}
 
 
 def _existing(db, item_id, expected_revision, retire):
@@ -452,9 +331,7 @@ def _existing(db, item_id, expected_revision, retire):
     return item
 
 
-def _check_scope(db, scope, task_id, schedule_id, item_id, text, retire, *, pending_turn=None,
-                 goal_changed=False):
-    """Check the projected set at staging and recheck inside the publication transaction."""
+def _check_scope(db, scope, task_id, schedule_id, item_id, text, retire, *, goal_changed=False):
     active = {row["id"]: row["text"] for row in db.execute(
         _CURRENT + " AND retired=0 AND scope=? AND task_id IS ? AND schedule_id IS ?",
         (scope, task_id, schedule_id))}
@@ -462,19 +339,10 @@ def _check_scope(db, scope, task_id, schedule_id, item_id, text, retire, *, pend
         raise ValueError("Guidance can only be changed in its original scope.")
     if goal_changed and item_id is not None:
         active.pop(item_id)
-    additions = []
-    if pending_turn is not None:
-        for draft in db.execute("SELECT * FROM staged_guidance WHERE turn_id=?", (pending_turn,)):
-            if (not retire and draft["excerpt"] == text) or (item_id is not None and item_id == draft["item_id"]):
-                raise ValueError("A change for this instruction is already staged.")
-            if draft["scope"] == scope:
-                active.pop(draft["item_id"], None)
-                if not draft["retire"]:
-                    additions.append(draft["excerpt"])
     if not retire:
-        if text in active.values() or text in additions:
+        if text in active.values():
             raise ValueError("This instruction is already active in this scope.")
-        if item_id is None and len(active) + len(additions) >= MAX_ACTIVE:
+        if item_id is None and len(active) >= MAX_ACTIVE:
             raise ValueError(f"This scope already has {MAX_ACTIVE} instructions. Retire one before adding another.")
 
 
@@ -503,11 +371,12 @@ def _goal(current, scope, retire, horizon, commitment_ids):
 def write(db, item_id, expected_revision, text, retire, *, scope=None, task_id=None, schedule_id=None,
           source_task_id=None, source_turn_id=None, excerpt=None, horizon=None, commitment_ids=None):
     current = _existing(db, item_id, expected_revision, retire)
-    if scope is None:  # Manual edits inherit scope. New manual entries are personal.
-        if current:
-            scope, task_id, schedule_id = current["scope"], current["task_id"], current["schedule_id"]
-        else:
-            scope = "personal"
+    if scope is None and current:
+        scope, task_id, schedule_id = current["scope"], current["task_id"], current["schedule_id"]
+    if (scope not in ("personal", "assignment", "responsibility")
+            or (scope == "assignment") != (task_id is not None)
+            or (scope == "responsibility") != (schedule_id is not None)):
+        raise ValueError("Choose an explicit memory scope and its owner.")
     text = current["text"] if retire else _text(text)
     was_reminder = bool(current and current.get("reminder"))
     reminder = was_reminder if horizon is None else horizon == "reminder"
@@ -539,31 +408,130 @@ def write(db, item_id, expected_revision, text, retire, *, scope=None, task_id=N
     return item_id
 
 
-def _authorize(frame, change):
-    if change not in frame.get("changes", ()):
-        raise ValueError("Quote the complete, explicit instruction verbatim for this scope and revision, "
-                         "or make the change in Memory.")
+def _owner(draft):
+    scope = draft["scope"]
+    return dict(scope=scope, task_id=draft["task_id"] if scope == "assignment" else None,
+                schedule_id=draft["schedule_id"] if scope == "responsibility" else None)
+
+
+def _creation_version(db, draft):
+    # A competing creation, even one subsequently retired, requires fresh review.
+    # Independent approvals in the same scope must not invalidate one another.
+    return db.execute("""SELECT MAX(rowid) FROM guidance_revisions
+        WHERE text=:text AND scope=:scope AND task_id IS :task_id AND schedule_id IS :schedule_id""",
+        {**_owner(draft), "text": draft["text"]}).fetchone()[0]
+
+
+def _links(db, ids):
+    links = []
+    for item in ids:
+        row = db.execute("""SELECT id,revision,title,status,owner,due_date FROM commitment_revisions
+                            WHERE id=? ORDER BY revision DESC LIMIT 1""", (item,)).fetchone()
+        if not row:
+            raise ValueError("Choose existing commitments to link to this goal.")
+        links.append(dict(row))
+    return links
+
+
+def _prepare(db, draft, horizon, commitment_ids=None):
+    current = _existing(db, draft["item_id"], draft["expected_revision"],
+                        draft["retire"] and not draft["target_unknown"])
+    if current and any(current[k] != v for k, v in _owner(draft).items()):
+        raise ValueError("Choose a target in this scope.")
+    reminder = (current or {}).get("reminder") if horizon is None else horizon == "reminder"
+    if reminder and draft["scope"] != "personal":
+        raise ValueError("Only personal guidance can be a planning reminder.")
+    goal, ids, changed = _goal(current, draft["scope"], draft["retire"],
+                               "" if reminder else horizon, commitment_ids)
+    if current and not draft["retire"] and current["text"] == draft["text"] and not (
+            changed or bool(reminder) != bool(current.get("reminder"))):
+        raise ValueError("This instruction is already active.")
+    draft.update(horizon="reminder" if reminder else goal, links=_links(db, sorted(ids)))
+    if not current and not draft["target_unknown"]:
+        draft["creation_version"] = _creation_version(db, draft)
+
+
+def _stale(db, draft):
+    if draft["target_unknown"]:
+        return False
+    if draft["item_id"] is not None:
+        try:
+            _existing(db, draft["item_id"], draft["expected_revision"], draft["retire"])
+        except ValueError:
+            return True
+    elif draft["creation_version"] != _creation_version(db, draft):
+        return True
+    return draft["links"] != _links(db, [item["id"] for item in draft["links"]])
+
+
+def _token(proposal_id, payload):
+    return sha256(f"{proposal_id}.{payload}".encode()).hexdigest()
+
+
+def _stage_review(db, proposal_id, draft):
+    # A new nonce on every edit also invalidates old tabs after an edit is undone.
+    payload = json.dumps({**draft, "nonce": secrets.token_hex(16)})
+    db.execute("UPDATE guidance_proposals SET payload=?,token=? WHERE id=?",
+               (payload, _token(proposal_id, payload), proposal_id))
+
+
+def _checked(db, row, task_id):
+    if row["token"] != _token(row["id"], row["payload"]):
+        raise GuidanceConflict("The proposed change was modified. Start a new proposal.")
+    draft = json.loads(row["payload"])
+    origin = db.execute("""SELECT t.request,s.schedule_id FROM turns t
+        LEFT JOIN schedule_occurrences s ON s.task_id=t.task_id WHERE t.task_id=? AND t.id=?""",
+        (task_id, row["turn_id"])).fetchone()
+    if (not origin or draft["task_id"] != task_id or draft["turn_id"] != row["turn_id"]
+            or origin["schedule_id"] != draft["schedule_id"] or origin["request"] != draft["source"]):
+        raise GuidanceConflict("The work behind this proposal has changed.")
+    return draft
 
 
 def publish(db, task_id, turn_id, snapshot):
-    drafts = db.execute("SELECT * FROM staged_guidance WHERE turn_id=? ORDER BY rowid", (turn_id,)).fetchall()
-    if snapshot is None and not drafts:
+    rows = db.execute("SELECT * FROM guidance_proposals WHERE turn_id=? AND state='staged'", (turn_id,)).fetchall()
+    if snapshot is None and not rows:
         return
     current = context(db, task_id, turn_id)
     if snapshot is not None and current["items"] != snapshot["items"]:
         raise GuidanceConflict("Guidance changed while this turn was running. Review Memory and retry with current guidance.")
-    for draft in drafts:
-        scope = draft["scope"]
-        try:
-            _authorize(current, Change(scope, draft["excerpt"], draft["item_id"], draft["expected_revision"],
-                                       "retire" if draft["retire"] else "save", draft["horizon"]))
-            write(db, draft["item_id"], draft["expected_revision"], draft["excerpt"], draft["retire"],
-                  scope=scope, task_id=task_id if scope == "assignment" else None,
-                  schedule_id=current["schedule_id"] if scope == "responsibility" else None,
-                  source_task_id=task_id, source_turn_id=turn_id, excerpt=draft["excerpt"],
-                  horizon=draft["horizon"])
-        except ValueError as exc:
-            raise GuidanceConflict(str(exc)) from exc
+    for row in rows:
+        draft = _checked(db, row, task_id)
+        if not current["can_stage"] or (draft["item_id"] and _stale(db, draft)):
+            raise GuidanceConflict("The target of the proposal changed. Review Memory and retry.")
+    db.execute("UPDATE guidance_proposals SET state='pending' WHERE turn_id=? AND state='staged'", (turn_id,))
+
+
+def _pending(db, task_id):
+    return db.execute("""SELECT p.* FROM guidance_proposals p JOIN turns t ON t.id=p.turn_id
+        WHERE t.id=(SELECT MAX(id) FROM turns WHERE task_id=?) AND t.status='completed'
+          AND p.state='pending' ORDER BY p.id""", (task_id,))
+
+
+def proposals(db, task_id):
+    """For the user's review only. Never include the choices or approval token in a model request."""
+    result = []
+    for row in _pending(db, task_id):
+        draft = _checked(db, row, task_id)
+        before, after, candidates = None, None, []
+        if draft["target_unknown"]:
+            candidates = _items(db, _LATEST + """ AND retired=0 AND scope=:scope
+                AND task_id IS :task_id AND schedule_id IS :schedule_id""", _owner(draft))
+        elif draft["item_id"]:
+            before, = _items(db, "g.id=? AND g.revision=?", (draft["item_id"], draft["expected_revision"]),
+                             links="pinned")
+        if not draft["retire"]:
+            after = {**_owner(draft), "text": draft["text"]}
+            if draft["horizon"] == "reminder":
+                after["reminder"] = True
+            elif draft["horizon"]:
+                after.update(horizon=draft["horizon"], links=draft["links"],
+                             commitment_ids=[i["id"] for i in draft["links"]])
+        result.append(dict(id=row["id"], token=row["token"], task_id=task_id, turn_id=row["turn_id"],
+                           scope=draft["scope"], schedule_id=draft["schedule_id"], before=before, after=after,
+                           retire=draft["retire"], target_unknown=draft["target_unknown"], candidates=candidates,
+                           stale=_stale(db, draft), requires_save=draft["requires_save"]))
+    return result
 
 
 class GuidanceStore:
@@ -581,32 +549,91 @@ class GuidanceStore:
             return _items(db, "g.id=?", (item_id,), links="pinned")
 
     def stage_guidance(self, task_id, turn_id, *, scope, item_id, expected_revision, action, excerpt,
-                       horizon=None):
+                       horizon=None, target_unknown=False, requires_save=False):
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             turn_id = self._running_turn(db, task_id, turn_id)
             frame = context(db, task_id, turn_id)
+            if not frame["can_stage"]:
+                raise ValueError("This turn cannot propose Memory changes.")
             if scope not in ("personal", "assignment", "responsibility") or action not in ("save", "retire"):
                 raise ValueError("Choose a valid guidance scope and action.")
             if scope == "responsibility" and not frame["schedule_id"]:
                 raise ValueError("Only a weekly assignment can change guidance for its responsibility.")
-            excerpt = _text(excerpt)
-            _authorize(frame, Change(scope, excerpt, item_id, expected_revision, action, horizon))
-            request = db.execute("SELECT request FROM turns WHERE id=?", (turn_id,)).fetchone()[0]
-            if excerpt not in request:
-                raise ValueError("Quote the current user request verbatim, including the scope.")
-            retire = action == "retire"
-            if horizon is not None and (retire or horizon not in HORIZONS):
+            if type(target_unknown) is not bool or type(requires_save) is not bool:
+                raise ValueError("Supply boolean proposal options.")
+            if horizon is not None and (action == "retire" or scope != "personal" or horizon not in HORIZONS):
                 raise ValueError("Only a personal save may set a short, medium or long goal horizon.")
-            current = _existing(db, item_id, expected_revision, retire)
-            _, _, changed = _goal(current, scope, retire, horizon, None)
-            _check_scope(db, scope, task_id if scope == "assignment" else None,
-                         frame["schedule_id"] if scope == "responsibility" else None,
-                         item_id, excerpt, retire, pending_turn=turn_id, goal_changed=changed)
-            db.execute("""INSERT INTO staged_guidance
-                (turn_id,item_id,expected_revision,scope,excerpt,retire,horizon) VALUES(?,?,?,?,?,?,?)""",
-                (turn_id, item_id, expected_revision, scope, excerpt, retire, horizon))
-            receipt = {"id": item_id, "scope": scope, "action": action, "excerpt": excerpt}
+            if target_unknown and (item_id is not None or expected_revision is not None):
+                raise ValueError("Leave the target empty for the user's selection.")
+            if item_id is not None and not any(
+                    i["id"] == item_id and i["revision"] == expected_revision and i["scope"] == scope
+                    for i in frame["items"]):
+                raise ValueError("Choose a supplied revision or let the user select the target.")
+            excerpt = _text(excerpt)
+            if action == "save" and not target_unknown and any(
+                    i["scope"] == scope and i["text"] == excerpt and i["id"] != item_id for i in frame["items"]):
+                raise ValueError("This instruction is already active.")
+            for row in db.execute("SELECT payload FROM guidance_proposals WHERE turn_id=?", (turn_id,)):
+                other = json.loads(row["payload"])
+                if requires_save or other["requires_save"]:
+                    raise ValueError("Review the required change by itself.")
+                if other["item_id"] == item_id and (item_id is not None or (
+                        other["scope"] == scope and other["text"] == excerpt)):
+                    raise ValueError("This change has already been proposed.")
+            request = db.execute("SELECT request FROM turns WHERE id=?", (turn_id,)).fetchone()[0]
+            draft = dict(task_id=task_id, turn_id=turn_id, scope=scope, schedule_id=frame["schedule_id"],
+                         item_id=item_id, expected_revision=expected_revision, retire=action == "retire",
+                         text=excerpt, source=request, target_unknown=target_unknown, requires_save=requires_save)
+            _prepare(db, draft, horizon)
+            result = db.execute("""INSERT INTO guidance_proposals(turn_id,state,payload,token)
+                                   VALUES(?,'staged','','')""", (turn_id,))
+            _stage_review(db, result.lastrowid, draft)
+            receipt = {"id": item_id, "scope": scope, "action": action, "excerpt": excerpt,
+                       "target_unknown": target_unknown, "requires_save": requires_save}
             if horizon is not None:
                 receipt["horizon"] = horizon
             return receipt
+
+    def guidance_proposal(self, task_id, proposal_id):
+        with self._connection() as db:
+            db.execute("BEGIN")
+            return next((p for p in proposals(db, task_id) if p["id"] == proposal_id), None)
+
+    def resolve_guidance_proposal(self, task_id, proposal_id, token, action, **fields):
+        """Only a fresh Save of the reviewed payload writes a revision, once."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = next((r for r in _pending(db, task_id) if r["id"] == proposal_id), None)
+            if not row or row["token"] != token:
+                raise GuidanceConflict("This proposal is no longer current. Reopen the assignment.")
+            draft = _checked(db, row, task_id)
+            if action == "dismiss" and not fields:
+                db.execute("UPDATE guidance_proposals SET state='dismissed' WHERE id=?", (proposal_id,))
+                return
+            if _stale(db, draft):
+                raise GuidanceConflict("This memory or a linked commitment changed. Review it in Memory.")
+            if draft["target_unknown"]:
+                if action != "select" or fields.keys() != {"item_id", "expected_revision"}:
+                    raise ValueError("Choose an existing target first.")
+                if fields["item_id"] is None:
+                    raise ValueError("Select a memory to change.")
+                draft.update(**fields, target_unknown=False)
+                _prepare(db, draft, draft["horizon"] or None)
+                _stage_review(db, proposal_id, draft)
+                return
+            if action == "edit" and not draft["retire"] and "text" in fields and fields.keys() <= {
+                    "text", "horizon", "commitment_ids"}:
+                draft["text"] = _text(fields["text"])
+                _prepare(db, draft, fields.get("horizon", draft["horizon"]),
+                         fields.get("commitment_ids", [i["id"] for i in draft["links"]]))
+                _stage_review(db, proposal_id, draft)
+                return
+            if action != "save" or fields:
+                raise ValueError("Save the reviewed proposal or edit it first.")
+            item_id = write(db, draft["item_id"], draft["expected_revision"], draft["text"], draft["retire"],
+                            **_owner(draft), source_task_id=task_id, source_turn_id=row["turn_id"],
+                            excerpt=draft["source"], horizon=draft["horizon"],
+                            commitment_ids=[link["id"] for link in draft["links"]])
+            db.execute("UPDATE guidance_proposals SET state='saved' WHERE id=?", (proposal_id,))
+            return item_id

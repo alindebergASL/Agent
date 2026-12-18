@@ -471,7 +471,7 @@ def create_app(data_dir: Path | None = None, model=None, *, clock=utc_now) -> Fa
         status_label, activity = assignment_activity(task)
         return templates.TemplateResponse(
             request=request,
-            name="task.html",
+            name="task.html", headers={"Cache-Control": "no-store"},
             context={
                 "task": task,
                 "status_label": status_label,

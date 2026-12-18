@@ -215,9 +215,9 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             if "kind" not in {column["name"] for column in columns}:
                 connection.execute("""ALTER TABLE commitment_reviews ADD COLUMN kind TEXT NOT NULL
                                    DEFAULT 'attention' CHECK(kind IN ('attention','morning'))""")
-            columns = connection.execute("PRAGMA table_info(staged_guidance)")
-            if "horizon" not in {column["name"] for column in columns}:
-                connection.execute("ALTER TABLE staged_guidance ADD COLUMN horizon TEXT")
+            # Old conversational drafts have no approval. Never promote them on upgrade.
+            if connection.execute("PRAGMA table_info(staged_guidance)").fetchone():
+                connection.execute("DELETE FROM staged_guidance")
             for table in ("artifact_revisions", "staged_artifacts"):
                 columns = connection.execute(f"PRAGMA table_info({table})")
                 if "original" not in {column["name"] for column in columns}:
@@ -287,7 +287,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             connection.execute("""DELETE FROM repair_proposals WHERE published=0 AND turn_id IN
                                (SELECT id FROM turns WHERE status='interrupted')""")
             for table in ("staged_artifacts", "staged_methods", "staged_project_notes",
-                          "staged_watch_assessments", "staged_commitments", "staged_guidance"):
+                          "staged_watch_assessments", "staged_commitments", "guidance_proposals"):
                 connection.execute(
                     f"DELETE FROM {table} WHERE turn_id IN (SELECT id FROM turns WHERE status = 'interrupted')"
                 )
@@ -770,6 +770,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             task["watch_id"] = watch["watch_id"] if watch else None
             task["uploads"] = [upload["name"] for upload in self._uploads(connection, task_id)]
             task["turns"] = self._turns(connection, task_id)
+            task["guidance_proposals"] = guidance.proposals(connection, task_id)
             task["guidance_changes"] = [dict(row) for row in connection.execute(
                 "SELECT * FROM guidance_revisions WHERE source_task_id=? ORDER BY rowid", (task_id,))]
             by_turn = {turn["id"]: turn for turn in task["turns"]}
@@ -1281,10 +1282,11 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 (active, *values),
             )
 
-    def _discard_drafts(self, connection: sqlite3.Connection, turn_id: int) -> None:
+    def _discard_drafts(self, connection: sqlite3.Connection, turn_id: int, *, keep_proposal=False) -> None:
         connection.execute("DELETE FROM staged_artifacts WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_commitments WHERE turn_id=?", (turn_id,))
-        connection.execute("DELETE FROM staged_guidance WHERE turn_id=?", (turn_id,))
+        if not keep_proposal:
+            connection.execute("DELETE FROM guidance_proposals WHERE turn_id=? AND state='staged'", (turn_id,))
         connection.execute("DELETE FROM staged_methods WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_watch_assessments WHERE turn_id = ?", (turn_id,))
         connection.execute("DELETE FROM staged_project_notes WHERE turn_id = ?", (turn_id,))
@@ -1386,11 +1388,14 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "prior_artifacts": self._prior_artifacts(connection, task_id),
             }
 
-    def edit_guidance(self, *, item_id, expected_revision, text, retire=False, horizon=None, commitment_ids=None):
+    def edit_guidance(self, *, item_id, expected_revision, text, retire=False, horizon=None,
+                      commitment_ids=None, scope=None):
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                return guidance.write(connection, item_id, expected_revision, text, retire,
+                if scope != ("personal" if item_id is None else None):
+                    raise ValueError("Choose personal scope for a new entry. Edits keep the existing scope.")
+                return guidance.write(connection, item_id, expected_revision, text, retire, scope=scope,
                                       horizon=horizon, commitment_ids=commitment_ids)
             except guidance.GuidanceConflict as exc:
                 raise RevisionConflict(str(exc)) from exc
@@ -1408,6 +1413,13 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
             # publishing staged decisions or procedures based on incomplete evidence.
             if watch_outcome == "unavailable":
                 self._discard_drafts(connection, active)
+            # A contingent action gets no implicit publication or delivery retry.
+            # Drop the drafts now. After Save the user can continue with fresh inputs.
+            held = connection.execute("""SELECT 1 FROM guidance_proposals WHERE turn_id=?
+                                       AND state='staged' AND json_extract(payload, '$.requires_save')""",
+                                      (active,)).fetchone()
+            if held:
+                self._discard_drafts(connection, active, keep_proposal=True)
             drafts = connection.execute(
                 """
                 SELECT draft.name, draft.content, draft.original, COALESCE(pins.revision, 0) AS expected,
@@ -1460,7 +1472,7 @@ class Store(guidance.GuidanceStore, commitments.CommitmentStore, project_notes.P
                 "UPDATE turns SET status = 'completed', response = ? WHERE id = ?", (response, active)
             )
             outstanding = deliveries.record_publication(connection, task_id, active)
-            if outstanding:
+            if outstanding and not held:
                 if deliveries.is_recovery(connection, active) and not drafts:
                     reason = "The recovery produced no outstanding files. Still needed: " + ", ".join(outstanding)
                     connection.execute("UPDATE turns SET status='interrupted',error=? WHERE id=?", (reason, active))

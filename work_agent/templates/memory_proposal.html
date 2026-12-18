@@ -1,0 +1,75 @@
+{% from "memory_fields.html" import scope with context %}
+{% macro value(item) %}
+  <div class="prose">{{ item.text }}</div>
+  {% if item.scope == "personal" %}
+  <div class="help">
+    {{ item.horizon|capitalize ~ '-term goal' if item.horizon else 'Planning reminder' if item.reminder else 'Preference or priority for all work' }}
+    {% if item.horizon %}
+      · {{ 'Linked commitments' if item.links else 'No linked commitments' }}
+      {% for link in item.links %}
+      <div><a href="{{ url_for('commitment_detail', item_id=link.id) }}#revision-{{ link.revision }}">#{{ link.id }} {{ link.title }}</a> · Revision {{ link.revision }}</div>
+      {% endfor %}
+    {% endif %}
+  </div>
+  {% endif %}
+{% endmacro %}
+{% macro action(name) -%}
+  {{ url_for('review_proposal', task_id=task.id, proposal_id=proposal.id, action=name) }}
+{%- endmacro %}
+<article class="memory-change memory-proposal" id="proposal-{{ proposal.id }}">
+  <strong>Unsaved proposal · {{ 'Retire' if proposal.retire else 'Update' if proposal.before or proposal.target_unknown else 'Add' }} memory</strong>
+  <div class="help">{{ scope(proposal) }}{% if proposal.scope == "responsibility" %} · Schedule {{ proposal.schedule_id }}{% endif %}</div>
+  {% if proposal.before %}
+  <p>Before · <a href="{{ url_for('memory_detail', item_id=proposal.before.id) }}#revision-{{ proposal.before.revision }}">Memory #{{ proposal.before.id }} · Revision {{ proposal.before.revision }}</a></p>
+  {{ value(proposal.before) }}
+  {% endif %}
+  <p>{{ "After" if proposal.before else "Proposed change" if proposal.target_unknown else "New entry" }}</p>
+  {% if proposal.retire %}
+  <div>Retired. The history stays available and Agent stops using this entry.</div>
+  {% elif proposal.target_unknown %}
+  <div class="prose">{{ proposal.after.text }}</div>
+  {% else %}
+  {{ value(proposal.after) }}
+  {% endif %}
+  {% if proposal.stale %}
+  <p class="notice">This proposal is out of date. Review the latest version in <a href="{{ url_for('memory') }}">Memory</a>.</p>
+  {% elif proposal.target_unknown %}
+  <form method="post" action="{{ action('select') }}">
+    <input type="hidden" name="token" value="{{ proposal.token }}">
+    <p>Choose an entry to review. Agent won’t receive this list.</p>
+    {% if proposal.candidates %}
+    <div class="goal-choices" role="radiogroup" aria-label="Memory to change">
+      {% for row in proposal.candidates %}
+      <label>
+        <input type="radio" name="target" value="{{ row.id }}:{{ row.revision }}" required>
+        <span class="prose">{{ row.text }}<small>{{ scope(row) }} #{{ row.id }} · Revision {{ row.revision }}</small></span>
+      </label>
+      {% endfor %}
+    </div>
+    <button type="submit">Review selected entry</button>
+    {% else %}
+    <div class="help">There are no active entries in this scope.</div>
+    {% endif %}
+  </form>
+  {% elif proposal.requires_save %}
+  <p class="notice">Work is paused. Save this change, then follow up to continue.</p>
+  {% endif %}
+  <div class="watch-controls">
+    {% if not proposal.target_unknown and not proposal.stale %}
+    <form method="post" action="{{ action('save') }}">
+      <input type="hidden" name="token" value="{{ proposal.token }}">
+      <button type="submit">Save</button>
+    </form>
+    {% if proposal.retire %}
+    <a href="{{ url_for('memory_detail', item_id=proposal.before.id) }}">Edit current entry</a>
+    {% else %}
+    <a href="{{ url_for('edit_proposal', task_id=task.id, proposal_id=proposal.id) }}">Edit</a>
+    {% endif %}
+    {% endif %}
+    <form method="post" action="{{ action('dismiss') }}">
+      <input type="hidden" name="token" value="{{ proposal.token }}">
+      <button class="secondary" type="submit">Dismiss</button>
+    </form>
+  </div>
+  <div class="help">Sending a follow-up closes unsaved proposals.</div>
+</article>

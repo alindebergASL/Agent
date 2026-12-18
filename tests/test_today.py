@@ -135,7 +135,7 @@ class TodayTests(unittest.TestCase):
         self.assertNotIn("Plan the conference first.", self.home())
         self.now = datetime(2026, 12, 15, 7, 59, tzinfo=UTC)
         self.assertIn("Plan the conference first.", self.home())
-        self.assertEqual(self.client.post("/memory", data={"text": "Prioritize an earlier deadline."}).status_code, 200)
+        self.assertEqual(self.client.post("/memory", data={"scope": "personal", "text": "Prioritize an earlier deadline."}).status_code, 200)
         self.assertNotIn("Plan the conference first.", self.home())
         self.assertIn("Plan the conference first.", self.client.get(f"/tasks/{task}").text)
 
@@ -382,7 +382,7 @@ class TodayTests(unittest.TestCase):
         with self.store._connection() as db:
             db.execute("UPDATE turns SET created_at=? WHERE id=?", ("2026-12-14T16:30:00Z", turn))
         self.assertIn("Birch first.", self.home())
-        self.store.edit_guidance(item_id=None, expected_revision=None, text="Alder wins ties.")
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Alder wins ties.")
         history = self.store.run_history(task)
         for _ in range(2):
             page = self.home()

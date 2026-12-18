@@ -44,7 +44,7 @@ class GoalContinuityTests(unittest.TestCase):
         self.store = Store(self.root)
         self.store.initialize()
         for name in ("Rowan", "Delmar"):
-            self.store.edit_guidance(item_id=None, expected_revision=None, text=f"{name} outreach.", horizon="long")
+            self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text=f"{name} outreach.", horizon="long")
         self.model = Recorder()
 
     def app(self):
@@ -66,7 +66,7 @@ class GoalContinuityTests(unittest.TestCase):
 
     def test_correction_replaces_scope_and_discards_pending_edit(self):
         retire = "Retire my saved goal #1."
-        edit = call("edit", "stage_guidance", scope="personal", item_id=1, expected_revision=1,
+        edit = call("edit", "propose_guidance", scope="personal", item_id=1, expected_revision=1,
                     action="retire", excerpt=retire)
         with self.app() as client:
             for original, replacement, initial, final in (
@@ -89,7 +89,7 @@ class GoalContinuityTests(unittest.TestCase):
                         self.assertEqual(self.model.ids(), initial)
                         turn, = client.get(path + "/history").json()["turns"]
                         if original == retire:
-                            self.assertIn("staged_guidance", tool_outputs(turn["steps"])["edit"])
+                            self.assertIn("unsaved_proposal", tool_outputs(turn["steps"])["edit"])
                         self.post(client, replacement, path + "/correct", turn_id=turn["id"])
                     finally:
                         release.set()
@@ -139,12 +139,12 @@ class GoalContinuityTests(unittest.TestCase):
 
     def test_numbered_read_with_no_changes(self):
         request = "Use goal #2 but do not edit it."
-        self.model.responses = iter([call("attempt", "stage_guidance", scope="personal", item_id=2,
+        self.model.responses = iter([call("attempt", "propose_guidance", scope="personal", item_id=2,
                                           expected_revision=1, action="save", excerpt=request)])
         with self.app() as client:
             turn, = self.turns(client, self.post(client, request))
             self.assertEqual(self.model.ids(), [2])
-            self.assertIn("error", tool_outputs(turn["steps"])["attempt"])
+            self.assertIn("unsaved_proposal", tool_outputs(turn["steps"])["attempt"])
             self.assertEqual(len(self.store.guidance_history(2)), 1)
 
     def test_numbers_only_choose_goals_in_response_to_goal_clarification(self):
@@ -189,7 +189,7 @@ class GoalContinuityTests(unittest.TestCase):
             self.assertEqual(self.model.ids(), [2])
 
     def test_ordinary_answers_can_keep_switch_or_withdraw_goal_scope(self):
-        self.store.edit_guidance(item_id=None, expected_revision=None, text="Use metric units.")
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Use metric units.")
         use = "Use goal #1 to estimate freight costs."
         with self.app() as client:
             for request, reply, expected in (
@@ -209,7 +209,7 @@ class GoalContinuityTests(unittest.TestCase):
                     self.assertEqual([item["id"] for item in receipt(result)], expected)
 
     def test_withdrawal_with_quantity_survives_file_restart_and_publication_retry(self):
-        self.store.edit_guidance(item_id=None, expected_revision=None, text="Use metric units.")
+        self.store.edit_guidance(scope="personal", item_id=None, expected_revision=None, text="Use metric units.")
 
         def change_preference():
             self.store.edit_guidance(item_id=3, expected_revision=1, text="Use kilograms.")

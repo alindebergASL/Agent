@@ -433,7 +433,7 @@ def _repair_proposal_tool(call_ids):
 
 
 READ_COMMITMENTS, STAGE_COMMITMENT = commitment_tools.schemas(_tool)
-STAGE_GUIDANCE = guidance_tool.schema(_tool)
+PROPOSE_GUIDANCE = guidance_tool.schema(_tool)
 NOTE_TOOLS = note_tools.schemas(_tool)
 READ_CITED = _tool(
     "read_cited_evidence", "Open an exact workspace source URL returned by a project note, evidence "
@@ -479,7 +479,7 @@ SEARCH_PDF_PAGES = _tool(
 TOOL_NAMES = NOTE_TOOL_NAMES | {"read_commitments", "stage_commitment", "stage_repair_proposal", "stage_evidence_change", "read_cited_evidence", "stage_watch_assessment",
                                 "observe_watch_subject", "search_watch_findings", "wait_for_evidence",
                                 "declare_deliverables", "run_python", "run_saved_python"} | {
-    tool["name"] for tool in (*TOOLS, STAGE_GUIDANCE, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
+    tool["name"] for tool in (*TOOLS, PROPOSE_GUIDANCE, READ_SAVED_ARTIFACT, READ_PRIOR_ARTIFACT, SEARCH_SAVED_WORK,
                               OPEN_SAVED_WORK, FIND_EVIDENCE_USES, READ_METHOD, LIST_MORE_METHODS, STAGE_RECOVERY_METHOD,
                               LOCATE_PDF_PAGE, SEARCH_PDF_PAGES)
 }
@@ -1116,7 +1116,7 @@ def run_assignment(
     if not guidance or not guidance["can_stage"] or review:
         stage_guidance = None
     if stage_guidance is not None:
-        tools.append(STAGE_GUIDANCE)
+        tools.append(PROPOSE_GUIDANCE)
         instructions += guidance_tool.CAPTURE
 
     retrieved_scripts = {}
@@ -1450,7 +1450,7 @@ def run_assignment(
                                             remember_reference if pin_saved_work is not None else None, _revision_page)
 
         def dispatch(call, connected_read=None):
-            if call.get("name") == "stage_guidance":
+            if call.get("name") == "propose_guidance":
                 return guidance_tool.dispatch(call, stage_guidance)
             if call.get("name") in {"read_commitments", "stage_commitment"} and commitments:
                 return commitments.dispatch(call, history[:delivered], source_lines, request)
@@ -1598,6 +1598,9 @@ def run_assignment(
             if (stage_repair_proposal is not None and tool_label != "unknown" and not is_connected
                     and repair_proposals.eligible_failure(tool_label, result)):
                 failed_calls[call["call_id"]] = tool_label
+            if name == "propose_guidance" and result.get("unsaved_proposal", {}).get("requires_save"):
+                return ("Work paused for your review. Save the proposed change before asking me to continue. "
+                        "No dependent changes have been published.")
             if tool_label == "wait_for_evidence" and "source_tool" in result:
                 raise EvidenceWait(**result)
             if name == "read_cited_evidence" and "data" in result:
