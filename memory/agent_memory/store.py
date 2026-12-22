@@ -302,8 +302,8 @@ class Memory:
         return Entry(number, dated, author, state, why, _card(body) if card else body, **extra)
 
     def _held(self, who, among):
-        return [e for e in (self._entry(who, i, card=True) for i in sorted(among)
-                            if self._sees(who, i)) if e.state == "on hold"]
+        return [i for i in sorted(among)
+                if self._sees(who, i) and self._state(who, i)[0] == "on hold"]
 
     def _search(self, who, text, count):
         words = _search_words(text)
@@ -375,7 +375,7 @@ class Session:
             m.db.executemany("insert or ignore into link values(?, ?, 'replaces')",
                              [(i, old) for old in olds])
             m._memo.clear()
-            held = m._held(self.who, m._reach(olds, "rests_on", up=False) - {i, *olds})
+            held = self._show(m._held(self.who, m._reach(olds, "rests_on", up=False) - {i, *olds}))
             closest = []
             if new and not olds:
                 near = [n for n in m._search(self.who, text, 16)
@@ -437,7 +437,7 @@ class Session:
                                m._labels(i) | set(self.labels))
             m.db.execute("insert into link values(?, ?, 'withdraws')", (notice, i))
             m._memo.clear()
-            return m._held(self.who, m._reach([i], "rests_on", up=False) - {i})
+            return self._show(m._held(self.who, m._reach([i], "rests_on", up=False) - {i}))
 
     @contextmanager
     def release(self, number, to=()):
@@ -496,7 +496,7 @@ class Owner(Session):
         m = self.memory
         with m._tx():
             changed = m._ids("select distinct parent from link where kind <> 'rests_on'")
-            return m._held(OWNER, m._reach(changed, "rests_on", up=False))
+            return self._show(m._held(OWNER, m._reach(changed, "rests_on", up=False)))
 
     def erase(self, number, also=(), keep=()):
         """Destroy the words of an entry, leaving its number, date and author.

@@ -86,13 +86,15 @@ class RandomHistories(unittest.TestCase):
             elif action == "withdraw":
                 n, by = pick(), rnd.choice([s, owner])
                 try:
-                    by.withdraw(n)
+                    held = by.withdraw(n)
                 except NotAllowed:
                     self.assertTrue(by is s and plain.author[n] != who or n in plain.notice.values())
                     continue
                 notice = m.db.execute("select number from entry order by id desc").fetchone()[0]
                 plain.put(notice, "?", plain.labels[n] | (carried if by is s else set()))
                 plain.notice[n] = notice
+                for e in held if by is s else ():
+                    carried |= plain.labels[e.number]
             else:
                 olds = [pick()] if action == "replace" else []
                 try:
@@ -105,7 +107,7 @@ class RandomHistories(unittest.TestCase):
                 plain.put(added.number, who, carried, opened)
                 for n in olds:
                     plain.replaced[n].append(added.number)
-                for e in added.closest:
+                for e in (*added.closest, *added.held):
                     carried |= plain.labels[e.number]
             self.compare(m, owner, plain, seen_states)
         for who in ACCESS:

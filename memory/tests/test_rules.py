@@ -56,6 +56,16 @@ class Access(Case):
         s.find("fee")
         self.assertEqual(self.owner.open(s.add("Noted").number)[0].labels, ("supplier",))
 
+    def test_cards_of_held_work_also_limit_what_is_written(self):
+        for change in ("add", "withdraw"):
+            with self.subTest(change):
+                source = self.m.session("agent").add(f"Public plan to {change}").number
+                secret = self.write("Fee and plan", source, self.mail("Fee is 4", "supplier"))
+                s = self.m.session("agent")
+                held = s.add("New plan", [source]).held if change == "add" else s.withdraw(source)
+                self.assertEqual([e.number for e in held], [secret])
+                self.assertEqual(self.owner.open(s.add("Noted").number)[0].labels, ("supplier",))
+
     def test_neighbours_and_suggestions_stay_inside_the_limits(self):
         self.mail("Secret fee schedule for shipping", "supplier")
         seen = self.mail("Shipping is on Thursday", "customer")
