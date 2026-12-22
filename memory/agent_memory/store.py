@@ -176,6 +176,9 @@ class Memory:
         with self._tx():
             if not set(session.labels) <= self._may(who):
                 raise NotAllowed("an assistant cannot write under a label it does not have")
+            # Kept with the job, so that continuing it later cannot lose the limit.
+            self.db.executemany("insert or ignore into carried values(?, ?, ?)",
+                                [(who, session.job, label) for label in session.labels])
         return session
 
     # Everything below runs inside one transaction that holds the write lock, so what
@@ -355,8 +358,8 @@ class Session:
 
     def _limits(self):
         """The labels on whatever this job writes now."""
-        return set(self.labels) | set(self.memory._ids(
-            "select label from carried where who = ? and job = ?", self.who, self.job))
+        return set(self.memory._ids("select label from carried where who = ? and job = ?",
+                                    self.who, self.job))
 
     def _now_held(self, ids):
         held = self.memory._held(self.who, ids)

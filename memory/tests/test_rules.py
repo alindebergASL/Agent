@@ -113,6 +113,13 @@ class Access(Case):
         entry = self.owner.open(n)[0]
         self.assertEqual((entry.labels, entry.rests_on), (("supplier",), (fee,)))
 
+    def test_a_named_job_keeps_the_label_it_was_started_with(self):
+        self.mail("Fee for shipping is 4", "supplier")
+        near = self.mail("Shipping note")
+        self.m.session("agent", job="quote", labels=["supplier"]).open(near)
+        n = self.m.session("agent", job="quote").add("Quote").number
+        self.assertEqual(self.owner.open(n)[0].labels, ("supplier",))
+
     def test_strangers_and_pretend_owners_are_refused(self):
         for who in ("stranger", "owner", "Owner"):
             with self.assertRaises(NotAllowed):
