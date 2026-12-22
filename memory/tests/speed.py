@@ -21,8 +21,10 @@ def main(sizes):
             owner.allow("agent", ["red"])
             with m._tx():       # straight into the tables, as filling is not what is timed
                 for k in range(1, size + 1):
-                    i = owner._put(" ".join(rnd.choices(vocabulary, k=30)), None,
-                                   set(rnd.sample(labels, rnd.choice([0, 0, 1]))))
+                    i = owner._put(" ".join(rnd.choices(vocabulary, k=30)), None)
+                    if rnd.random() < .33:
+                        m.db.execute("insert into limits(entry, label) values(?, ?)",
+                                     (i, rnd.choice(labels)))
                     links = []
                     if k > 10 and rnd.random() < .3:
                         links = [(rnd.randint(max(1, i - 2000), i - 1), "rests_on")

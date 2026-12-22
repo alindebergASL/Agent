@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 SCHEMA = """
@@ -50,6 +50,7 @@ create trigger if not exists link_kept before delete on link
 
 OWNER = "owner"
 MAX_TEXT = 50_000
+MAX_HELD = 10
 NAME = re.compile(r"[\w.-]{1,64}")
 STOP = frozenset(
     "a an the is are was were be been do does did has have had of in on at to for from by with "
@@ -95,10 +96,19 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Held:
+    """Entries on hold because of a change, as far as whoever made it may see."""
+    entries: tuple = ()   # cards for the newest few
+    total: int = 0
+
+
+@dataclass(frozen=True)
 class Added:
     number: int
     new: bool             # False when the same text was already saved in this job
-    held: tuple           # entries on hold because of this change, as far as the writer may see
+    state: str            # on hold already if a source changed while the work was under way
+    why: str
+    held: Held
     closest: tuple        # nearest current entries, in case this one replaces one of them
 
 
@@ -128,12 +138,17 @@ class Memory:
 
     def __init__(self, path, create=False):
         path = str(path)
-        if path != ":memory:" and not os.path.exists(path):
+        existed = os.path.exists(path)
+        if path != ":memory:" and not existed:
             if not create:
                 raise FileNotFoundError(path)
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self._lock, self._depth, self._memo = threading.RLock(), 0, {}
         self.db = sqlite3.connect(path, isolation_level=None, timeout=30, check_same_thread=False)
+        tables = {r[0] for r in self.db.execute("select name from sqlite_master")}
+        if existed and tables and "entry" not in tables:
+            self.db.close()
+            raise ValueError(f"{path} belongs to another program.")
         # secure_delete makes erasing overwrite the words on disk. recursive_triggers
         # stops "insert or replace" from slipping past the triggers above.
         for pragma in ("journal_mode=wal", "secure_delete=on", "recursive_triggers=on"):
@@ -225,11 +240,12 @@ class Memory:
                 f"select {there} from link where {here} = ? and kind = ?", i, kind)
         return self._memo[key]
 
-    def _reach(self, starts, kind, up):
+    def _reach(self, starts, kind, up, done=None):
+        """Everything linked to these. Goes no further where `done` is already worked out."""
         seen, todo = set(starts), list(starts)
         while todo:
             for i in self._links(todo.pop(), kind, up):
-                if i not in seen:
+                if i not in seen and (done, i) not in self._memo:
                     seen.add(i)
                     todo.append(i)
         return seen
@@ -237,7 +253,7 @@ class Memory:
     def _replaced_by(self, i, apart_from=None):
         """The newest entries that stand in for this one now. Empty if it still stands."""
         first = [c for c in self._links(i, "replaces", up=False) if c != apart_from]
-        for c in sorted(self._reach(first, "replaces", up=False), reverse=True):
+        for c in sorted(self._reach(first, "replaces", up=False, done="ends"), reverse=True):
             if ("ends", c) not in self._memo:
                 ends = set().union(*(self._memo["ends", n]
                                      for n in self._links(c, "replaces", up=False)))
@@ -253,7 +269,7 @@ class Memory:
         Returns {the change: the source it changed}. Opening the change and writing
         again is what clears a hold, so a hold cannot be passed on by copying.
         """
-        for n in sorted(self._reach([i], "rests_on", up=True)):    # sources come first
+        for n in sorted(self._reach([i], "rests_on", up=True, done="changes")):  # sources first
             if ("changes", n) in self._memo:
                 continue
             sources, found = self._links(n, "rests_on", up=True), {}
@@ -330,6 +346,22 @@ class Session:
                     (self.who, self.job, label) for label in self.memory._labels(i)])
         return [self.memory._entry(self.who, i, card=True) for i in ids]
 
+    def _mention(self, ids):
+        """Cards nobody asked for. They leave out words that would add to the job's limits."""
+        cards, limits = [self.memory._entry(self.who, i, card=True) for i in ids], self._limits()
+        return [card if self.who == OWNER or self.memory._labels(i) <= limits
+                else replace(card, text="(limited: open it to read it)")
+                for i, card in zip(ids, cards)]
+
+    def _limits(self):
+        """The labels on whatever this job writes now."""
+        return set(self.labels) | set(self.memory._ids(
+            "select label from carried where who = ? and job = ?", self.who, self.job))
+
+    def _now_held(self, ids):
+        held = self.memory._held(self.who, ids)
+        return Held(tuple(self._mention(held[::-1][:MAX_HELD])), len(held))
+
     def find(self, text, count=10):
         with self.memory._tx():
             return self._show(self.memory._search(self.who, text, count))
@@ -347,10 +379,12 @@ class Session:
                 near += [r[0] for r in m.db.execute(
                     f"""select e.id from entry e where e.id {side} :i and {SEES} and {LISTED}
                         order by e.id {order} limit 2""", {"i": i, **m._reader(self.who)})]
-            return m._entry(self.who, i), self._show(sorted(near))
+            return m._entry(self.who, i), self._mention(sorted(near))
 
     def add(self, text, replaces=(), dated=None):
-        return self._add(text, replaces, dated, set(self.labels))
+        """Save an entry. It rests on everything this job opened and on what it replaces,
+        and keeps the limits of both."""
+        return self._add(text, replaces, dated, None)
 
     def _add(self, text, replaces, dated, labels):
         m = self.memory
@@ -362,57 +396,64 @@ class Session:
                     raise NotAllowed(f"Only the owner can replace #{e.number}.")
                 if e.state in ("withdrawal", "withdrawn", "erased"):
                     raise NotAllowed(f"#{e.number} cannot be replaced. Its state is: {e.state}.")
-            i, new = self._already(text, olds), False
+            sources = {*self._opened(), *olds} if self.who != OWNER else set()
+            i, new = self._already(text, sources), False
             for old in olds:
                 ends = m._replaced_by(old, apart_from=i)
                 if ends and all(m._sees(self.who, n) for n in ends):
                     e = m._entry(self.who, old, card=True)
                     raise NotAllowed(f"#{e.number} is already replaced {e.why}. Replace that instead.")
+            if labels is None:
+                labels = self._writable(self._limits().union(*map(m._labels, olds)))
             if i is None:
-                i, new = self._put(text, dated, labels), True
-                m.db.executemany("insert into link values(?, ?, 'rests_on')",
-                                 [(i, s) for s in self._opened()])
+                i, new = self._put(text, dated), True
+            m.db.executemany("insert or ignore into limits(entry, label) values(?, ?)",
+                             [(i, label) for label in labels])
+            m.db.executemany("insert or ignore into link values(?, ?, 'rests_on')",
+                             [(i, s) for s in sources - {i}])
             m.db.executemany("insert or ignore into link values(?, ?, 'replaces')",
-                             [(i, old) for old in olds])
+                             [(i, old) for old in olds if old != i])
             m._memo.clear()
-            held = self._show(m._held(self.who, m._reach(olds, "rests_on", up=False) - {i, *olds}))
+            held = self._now_held(m._reach(olds, "rests_on", up=False) - {i, *olds})
             closest = []
             if new and not olds:
                 near = [n for n in m._search(self.who, text, 16)
                         if n != i and not m._replaced_by(n)]
-                closest = self._show(near[:5])
-            return Added(m._entry(self.who, i).number, new, tuple(held), tuple(closest))
+                closest = self._mention(near[:5])
+            e = m._entry(self.who, i, card=True)
+            return Added(e.number, new, e.state, e.why, held, tuple(closest))
 
     def _opened(self):
         return self.memory._ids("select entry from opened where who = ? and job = ?",
                                 self.who, self.job)
 
-    def _already(self, text, olds):
-        """Adding the same text again in one job marks what it replaces; it is not stored twice."""
+    def _already(self, text, sources):
+        """Adding the same text again in one job adds to its links; it is not stored twice.
+        If it now rests on something newer than itself, it does have to be a new entry."""
         if self.who == OWNER:
             return None
         for i in self.memory._ids("select id from entry where author = ? and job = ? and body = ?"
                                   " and erased is null order by id desc limit 1",
                                   self.who, self.job, text):
-            if (all(old < i for old in olds) and self.memory._sees(self.who, i)
+            if (all(s <= i for s in sources) and self.memory._sees(self.who, i)
                     and self.memory._state(self.who, i)[0] == "current"):
                 return i
         return None
 
-    def _put(self, text, dated, labels):
+    def _writable(self, labels):
+        may = self.memory._may(self.who)
+        if may is not None and not labels <= may:
+            raise NotAllowed("This job has read something you may no longer see, "
+                             "so nothing more can be saved from it. Start a new job.")
+        return labels
+
+    def _put(self, text, dated):
         m = self.memory
         if not isinstance(text, str) or not text.strip() or "\0" in text:
             raise ValueError("There is no text to save.")
         if len(text) > MAX_TEXT:
             raise ValueError(f"Too long: {len(text)} characters, and the limit is {MAX_TEXT}. Split it.")
         dated = datetime.fromisoformat(dated).isoformat() if dated else _now()
-        may = m._may(self.who)
-        if may is not None:
-            labels |= set(m._ids("select label from carried where who = ? and job = ?",
-                                 self.who, self.job))
-            if not labels <= may:
-                raise NotAllowed("This job has read something you may no longer see, "
-                                 "so nothing more can be saved from it. Start a new job.")
         while m._ids("select 1 from entry where number = ?",
                      number := 1_000_000 + secrets.randbelow(9_000_000)):
             pass
@@ -420,11 +461,10 @@ class Session:
             "insert into entry(number, recorded, dated, author, job, body) values(?, ?, ?, ?, ?, ?)",
             (number, _now(), dated, self.who, self.job, text)).lastrowid
         m.db.execute("insert into words(rowid, body) values(?, ?)", (i, text))
-        m.db.executemany("insert into limits(entry, label) values(?, ?)", [(i, x) for x in labels])
         return i
 
     def withdraw(self, number, reason=""):
-        """Take back an entry. Returns the entries now on hold that this caller may see."""
+        """Take back an entry. Returns what is now Held."""
         m = self.memory
         with m._tx():
             i = m._find_id(self.who, number)
@@ -433,11 +473,13 @@ class Session:
                 raise NotAllowed(f"Only {e.author} or the owner can withdraw #{number}.")
             if e.state in ("withdrawal", "withdrawn", "erased"):
                 raise NotAllowed(f"#{number} cannot be withdrawn. To bring something back, add it again.")
-            notice = self._put(reason if reason.strip() else "No reason given.", None,
-                               m._labels(i) | set(self.labels))
+            labels = self._writable(self._limits() | m._labels(i))
+            notice = self._put(reason if reason.strip() else "No reason given.", None)
+            m.db.executemany("insert into limits(entry, label) values(?, ?)",
+                             [(notice, label) for label in labels])
             m.db.execute("insert into link values(?, ?, 'withdraws')", (notice, i))
             m._memo.clear()
-            return self._show(m._held(self.who, m._reach([i], "rests_on", up=False) - {i}))
+            return self._now_held(m._reach([i], "rests_on", up=False) - {i})
 
     @contextmanager
     def release(self, number, to=()):
@@ -464,8 +506,11 @@ class Session:
 class Owner(Session):
     """The same four commands with no limits, and the things only the owner decides."""
 
-    def add(self, text, replaces=(), dated=None, labels=()):
-        return self._add(text, replaces, dated, set(map(_name, labels)))
+    def add(self, text, replaces=(), dated=None, labels=None):
+        """Without `labels`, a replacement keeps the limits of what it replaces.
+        Give an empty list to let every assistant see it."""
+        return self._add(text, replaces, dated,
+                         None if labels is None else set(map(_name, labels)))
 
     def allow(self, who, labels=()):
         """Set the labels an assistant has. This replaces the ones it had."""

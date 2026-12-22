@@ -65,11 +65,11 @@ class RandomHistories(unittest.TestCase):
         for step in range(35):
             who = rnd.choice("aabbc")
             if (who not in jobs) or rnd.random() < .3:
-                jobs[who] = (m.session(who), set(), set())
-            s, opened, carried = jobs[who]
+                jobs[who] = (m.session(who), set(), set(), [])
+            s, opened, carried, written = jobs[who]
             visible = [n for n in plain.order if plain.sees(who, n)]
             pick = lambda: rnd.choice(visible[-8:])
-            action = rnd.choice(["owner", "open", "open", "open", "add", "add", "replace", "replace",
+            action = rnd.choice(["owner", "open", "open", "open", "add", "add", "replace", "replace", "again",
                                  "withdraw", "find"])
             if action == "owner" or not visible:
                 labels = rnd.sample(["red", "blue"], rnd.choice([0, 0, 1, 2]))
@@ -78,8 +78,8 @@ class RandomHistories(unittest.TestCase):
                 n = pick()
                 entry, near = s.open(n)
                 opened.add(n)
-                for e in (entry, *near):
-                    carried |= plain.labels[e.number]
+                carried |= plain.labels[n]
+                self.unasked(near, plain, carried)
             elif action == "find":
                 for e in s.find("word"):
                     carried |= plain.labels[e.number]
@@ -93,22 +93,37 @@ class RandomHistories(unittest.TestCase):
                 notice = m.db.execute("select number from entry order by id desc").fetchone()[0]
                 plain.put(notice, "?", plain.labels[n] | (carried if by is s else set()))
                 plain.notice[n] = notice
-                for e in held if by is s else ():
-                    carried |= plain.labels[e.number]
+                if by is s:
+                    self.unasked(held.entries, plain, carried)
             else:
-                olds = [pick()] if action == "replace" else []
+                again = action == "again" and written
+                olds = [pick()] if action == "replace" or again and rnd.random() < .5 else []
+                text = rnd.choice(written)[0] if again else f"word note {step}"
                 try:
-                    added = s.add(f"word note {step}", olds)
+                    added = s.add(text, olds)
                 except NotAllowed:
                     n = olds[0]
                     self.assertTrue(plain.author[n] == "owner" or plain.ends(n)
                                     or n in plain.notice.values())
                     continue
-                plain.put(added.number, who, carried, opened)
-                for n in olds:
-                    plain.replaced[n].append(added.number)
-                for e in (*added.closest, *added.held):
-                    carried |= plain.labels[e.number]
+                n, sources = added.number, opened | set(olds)
+                labels = carried.union(*(plain.labels[old] for old in olds))
+                same = [w for t, w in written if t == text][-1:]
+                keep = same and plain.state(same[0]) == "current" and all(
+                    plain.order.index(x) <= plain.order.index(same[0]) for x in sources)
+                self.assertEqual(added.new, not keep)
+                if keep:
+                    self.assertEqual(n, same[0])
+                    plain.labels[n] |= labels
+                    plain.sources[n] |= sources - {n}
+                else:
+                    plain.put(n, who, labels, sources)
+                    written.append((text, n))
+                for old in olds:
+                    if old != n and n not in plain.replaced[old]:
+                        plain.replaced[old].append(n)
+                self.assertEqual(added.state, plain.state(n))
+                self.unasked((*added.closest, *added.held.entries), plain, carried)
             self.compare(m, owner, plain, seen_states)
         for who in ACCESS:
             s = m.session(who)
@@ -123,6 +138,11 @@ class RandomHistories(unittest.TestCase):
                     with self.assertRaises(NotFound):
                         s.open(n)
         m.close()
+
+    def unasked(self, cards, plain, carried):
+        """Cards nobody asked for show words only when that adds nothing to the job's limits."""
+        for e in cards:
+            self.assertEqual(e.text.startswith("(limited"), not plain.labels[e.number] <= carried)
 
     def compare(self, m, owner, plain, seen_states):
         with m._tx():

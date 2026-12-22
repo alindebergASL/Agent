@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from .store import Memory, NotAllowed, NotFound, Undecided
-from .tools import show
+from .tools import on_hold, show
 
 
 def _parser():
@@ -26,7 +26,10 @@ def _parser():
     command("open", "read an entry and what it is linked to", "number")
     sub = command("add", "add an entry as the owner")
     sub.add_argument("text", help="the text, or - to read it from standard input")
-    sub.add_argument("--label", action="append", default=[], help="limit who may see it")
+    sub.add_argument("--label", action="append", help="limit who may see it; a replacement"
+                     " otherwise keeps the limits of what it replaces")
+    sub.add_argument("--no-limits", dest="label", action="store_const", const=[],
+                     help="let every assistant see it")
     sub.add_argument("--replaces", type=int, action="append", default=[])
     sub.add_argument("--dated", help="when it happened, such as 2026-12-22")
     command("withdraw", "take back any entry", "number").add_argument("reason", nargs="?", default="")
@@ -71,13 +74,10 @@ def _run(args):
         case "add":
             text = sys.stdin.read() if args.text == "-" else args.text
             added = owner.add(text, args.replaces, args.dated, args.label)
-            print(f"Saved as #{added.number}.")
-            if added.held:
-                print("Now on hold:", *map(show, added.held), sep="\n")
+            print(f"Saved as #{added.number}." + on_hold(added.held))
         case "withdraw":
             held = owner.withdraw(args.number, args.reason)
-            print("\n".join([f"Withdrawn #{args.number}.", *(["Now on hold:"] if held else []),
-                             *map(show, held)]))
+            print(f"Withdrawn #{args.number}." + on_hold(held))
         case "widen":
             owner.widen(args.number, args.label)
             print(f"#{args.number} no longer needs {args.label}.")

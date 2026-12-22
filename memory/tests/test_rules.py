@@ -56,15 +56,16 @@ class Access(Case):
         s.find("fee")
         self.assertEqual(self.owner.open(s.add("Noted").number)[0].labels, ("supplier",))
 
-    def test_cards_of_held_work_also_limit_what_is_written(self):
+    def test_cards_of_held_work_do_not_pass_on_limited_words(self):
         for change in ("add", "withdraw"):
             with self.subTest(change):
                 source = self.m.session("agent").add(f"Public plan to {change}").number
                 secret = self.write("Fee and plan", source, self.mail("Fee is 4", "supplier"))
                 s = self.m.session("agent")
                 held = s.add("New plan", [source]).held if change == "add" else s.withdraw(source)
-                self.assertEqual([e.number for e in held], [secret])
-                self.assertEqual(self.owner.open(s.add("Noted").number)[0].labels, ("supplier",))
+                self.assertEqual([e.number for e in held.entries], [secret])
+                self.assertNotIn("Fee", held.entries[0].text)
+                self.assertEqual(self.owner.open(s.add("Noted").number)[0].labels, ())
 
     def test_neighbours_and_suggestions_stay_inside_the_limits(self):
         self.mail("Secret fee schedule for shipping", "supplier")
@@ -73,6 +74,28 @@ class Access(Case):
         s = self.m.session("scheduler")
         self.assertEqual(s.open(seen)[1], [])
         self.assertEqual([e.number for e in s.add("Shipping note").closest], [seen])
+
+    def test_neighbours_and_suggestions_do_not_pass_on_limited_words(self):
+        plan = self.mail("Plan for shipping: two trucks", "customer")
+        fee = self.mail("Fee for shipping is 4", "supplier")
+        s = self.m.session("agent")
+        near = s.open(plan)[1]
+        self.assertEqual([e.number for e in near], [fee])
+        added = s.add("Shipping: expect two trucks")
+        self.assertEqual({e.number for e in added.closest}, {plan, fee})
+        for card in (*near, *added.closest):
+            self.assertNotIn("Fee", card.text)
+        self.assertEqual(self.owner.open(added.number)[0].labels, ("customer",))
+        self.assertEqual(self.m.session("scheduler").open(added.number)[0].state, "current")
+
+    def test_a_replacement_keeps_the_limits_unless_the_owner_says_otherwise(self):
+        fee = self.mail("Fee is 4", "supplier")
+        fee2 = self.owner.add("Fee is 5", [fee]).number
+        fee3 = self.m.session("agent").add("Fee is 6", [self.mail("Fee is 5.5", "supplier")]).number
+        for n in (fee2, fee3):
+            self.assertEqual(self.owner.open(n)[0].labels, ("supplier",))
+        public = self.owner.add("Fee is on the website", [fee2], labels=[]).number
+        self.assertEqual(self.owner.open(public)[0].labels, ())
 
     def test_a_job_that_read_something_now_closed_cannot_save_it(self):
         fee = self.mail("Fee is 4", "supplier")
@@ -123,7 +146,7 @@ class Change(Case):
         c = self.write("Email quoting 40", b)
         s = self.m.session("mail")
         new = s.add("Correction: 4 per shipment", [a])
-        self.assertEqual({e.number for e in new.held}, {b, c})
+        self.assertEqual({e.number for e in new.held.entries}, {b, c})
         self.assertEqual([self.state(n) for n in (a, b, c)], ["replaced", "on hold", "on hold"])
         self.assertEqual({e.number for e in self.owner.held()}, {b, c})
 
@@ -135,6 +158,37 @@ class Change(Case):
         self.assertEqual(self.state(copied), "on hold")
         fresh = self.write("Quote is 4", draft, b, replaces=[draft])
         self.assertEqual(self.state(fresh), "current")
+
+    def test_replacing_a_held_draft_without_opening_the_change_does_not_clear_it(self):
+        a = self.mail("Fee is 4 per order")
+        draft = self.write("Quote is 40", a)
+        self.mail("Fee is 4 per shipment", replaces=[a])
+        s = self.m.session("agent")
+        s.find("quote")
+        again = s.add("Quote is 40", [draft])
+        self.assertEqual(again.state, "on hold")
+        with self.assertRaises(NotAllowed):
+            with s.release(again.number):
+                self.fail("released")
+
+    def test_the_writer_is_told_when_new_work_is_already_on_hold(self):
+        a = self.mail("Fee is 4")
+        s = self.m.session("agent")
+        s.open(a)
+        b = self.mail("Fee is 5", replaces=[a])
+        reply = run(s, "add", {"text": "Quote uses 4"})
+        self.assertIn("on hold", reply)
+        self.assertIn(f"see #{b}", reply)
+
+    def test_long_lists_of_held_work_are_cut_short(self):
+        a = self.mail("Fee is 4")
+        for i in range(25):
+            self.write(f"Work item {i} for a customer", a)
+        reply = run(self.m.session("mail"), "add", {"text": "Fee is 5", "replaces": [a]})
+        self.assertEqual(reply.count("\n#"), 10)
+        self.assertIn("(25)", reply)
+        self.assertIn("and 15 more", reply)
+        self.assertEqual(len(self.owner.held()), 25)
 
     def test_a_change_while_the_work_is_under_way_is_caught(self):
         a = self.mail("Fee is 4")
@@ -182,7 +236,7 @@ class Change(Case):
         n = s.add("The warehouse opens at 6").number
         draft = self.write("Arrive at 6", n)
         held = s.withdraw(n, "misread the sign")
-        self.assertEqual([e.number for e in held], [draft])
+        self.assertEqual([e.number for e in held.entries], [draft])
         self.assertEqual([e.number for e in s.find("warehouse opens")], [])
         with self.assertRaises(NotFound):
             s.open(n)
@@ -205,6 +259,21 @@ class Change(Case):
         again = s.add("The fee is 5 per order", [a])
         self.assertEqual((again.number, again.new), (first.number, False))
         self.assertEqual(self.state(a), "replaced")
+
+    def test_same_text_again_rests_on_what_was_opened_since(self):
+        older = self.mail("South charges 103", "supplier")
+        s = self.m.session("agent")
+        first = s.add("South is best").number
+        s.open(older)
+        self.assertEqual(s.add("South is best").number, first)
+        entry = self.owner.open(first)[0]
+        self.assertEqual((entry.rests_on, entry.labels), ((older,), ("supplier",)))
+        newer = self.mail("North charges 110")
+        s.open(newer)
+        second = s.add("South is best")
+        self.assertTrue(second.new)
+        self.mail("North charges 90", replaces=[newer])
+        self.assertEqual(self.state(second.number), "on hold")
 
     def test_an_unchanged_draft_can_be_cleared_in_the_same_job(self):
         a = self.mail("Fee is 4, office is blue")
@@ -371,6 +440,27 @@ class Tools(Case):
         for words in ('"', "* OR (", "", "the", "né", "a" * 5000):
             self.assertTrue(run(s, "find", {"words": words}).startswith("Nothing found"))
         self.assertEqual(self.m.db.execute("select count(*) from entry").fetchone()[0], 0)
+
+    def test_a_busy_memory_gets_an_answer_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "m.db"
+            one, two = Memory(path, create=True), Memory(path)
+            one.owner().allow("agent")
+            s = one.session("agent")
+            one.db.execute("pragma busy_timeout=50")
+            with two._tx():
+                self.assertEqual(run(s, "find", {"words": "x"}), "Not done. Memory is busy. Try again.")
+            one.close(), two.close()
+
+    def test_another_programs_database_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            other = sqlite3.connect(Path(d) / "notes.db")
+            other.execute("create table notes(x)")
+            other.commit()
+            with self.assertRaises(ValueError):
+                Memory(Path(d) / "notes.db")
+            self.assertEqual(other.execute("select name from sqlite_master").fetchall(), [("notes",)])
+            other.close()
 
     def test_a_card_never_shows_a_whole_entry(self):
         for text in ("Fee is 4", "x", "word " * 100):
